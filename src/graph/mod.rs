@@ -11,6 +11,7 @@
 pub mod audio;
 pub mod cache;
 pub mod curve;
+pub mod curve_edit;
 pub mod edit;
 mod kind;
 pub mod live;
@@ -31,12 +32,13 @@ use sha2::{Digest, Sha256};
 
 pub use cache::{NodeKey, RenderCache};
 pub use curve::{Curve, Interp, Key, ParamCurve};
+pub use curve_edit::CurveEdit;
 pub use edit::{Edit, apply_edits};
 pub use kind::Kind;
 pub(crate) use kind::json_strings;
 pub use render::{
-    FastPath, Frame, FrameProvider, GpuTarget, NodeDevice, NodeReport, Placement, RenderReport,
-    RenderRequest, RenderSpan, Resources, render,
+    FastPath, Frame, FrameProvider, GpuTarget, NodeDevice, NodeReport, Placement, RegionReport,
+    RenderReport, RenderRequest, RenderSpan, Resources, render,
 };
 pub use value::{
     AudioValue, CfaPattern, ColourState, Geometry, ImagePlanes, ImageValue, MosaicValue, Pixels,
@@ -851,11 +853,13 @@ node_kinds! {
     AlphaToPlane(nodes::comp::alpha_to_plane::AlphaToPlane) => crate::gpu::kernels::alpha_to_plane,
     EncodedLumaToPlane(nodes::comp::encoded_luma_to_plane::EncodedLumaToPlane) => crate::gpu::kernels::encoded_luma_to_plane,
     LumaToPlane(nodes::comp::luma_to_plane::LumaToPlane) => crate::gpu::kernels::luma_to_plane,
+    BlendRange(nodes::comp::blend_range::BlendRange),
     Matrix4(nodes::comp::matrix4::Matrix4),
     Subgraph(nodes::subgraph::Subgraph),
     AlignTranslation(nodes::multi::align_translation::AlignTranslation),
     MergeHdr(nodes::multi::merge_hdr::MergeHdr) => crate::gpu::frame::merge_hdr,
     FocusStack(nodes::multi::focus_stack::FocusStack) => crate::gpu::frame::focus_stack,
+    FrameUse(nodes::multi::frame_use::FrameUse),
     CmykSeparations(nodes::print::cmyk_separations::CmykSeparations),
     Preflight(nodes::print::preflight::Preflight),
     PlateTrap(nodes::print::plate_trap::PlateTrap),
@@ -930,6 +934,7 @@ node_kinds! {
     TextAnimatorOpacity(nodes::anim::text_animator_opacity::TextAnimatorOpacity),
     MorphPath(nodes::anim::morph_path::MorphPath),
     PathPoint(nodes::anim::path_point::PathPoint),
+    PathAlong(nodes::anim::path_point::PathAlong),
     RepeaterTransform(nodes::anim::repeater_transform::RepeaterTransform),
     GpuFrameRead(nodes::gpu_frame_read::GpuFrameRead) => crate::gpu::kernels::gpu_frame_read,
     Particles(nodes::sim::particles::Particles),
@@ -943,6 +948,7 @@ node_kinds! {
     SceneEnvironment(nodes::scene::scene_environment::SceneEnvironment),
     SceneMerge(nodes::scene::scene_merge::SceneMerge),
     SceneTransform(nodes::scene::scene_transform::SceneTransform),
+    SceneShadow(nodes::scene::scene_shadow::SceneShadow),
     SceneRender(nodes::scene::scene_render::SceneRender) => crate::gpu::scene::scene_render,
     SceneDepth(nodes::scene::scene_depth::SceneDepth) => crate::gpu::scene::scene_depth,
     SceneDeep(nodes::deep::scene_deep::SceneDeep),
@@ -952,4 +958,5 @@ node_kinds! {
     DeepLayer(nodes::deep::deep_layer::DeepLayer),
     DeepShutter(nodes::deep::deep_shutter::DeepShutter),
     DeepFlatten(nodes::deep::deep_flatten::DeepFlatten) => crate::gpu::scene::deep_flatten,
+    SvgFilter(nodes::effects::svg_filter::SvgFilter),
 }

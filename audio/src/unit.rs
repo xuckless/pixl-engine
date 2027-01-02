@@ -130,6 +130,36 @@ pub enum ClipPitch {
     Kept,
 }
 
+/// How a fade runs, over `u` from 0 (silent) to 1 (full).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum FadeShape {
+    /// The gain is `u`.
+    Linear,
+    /// The gain is `sin(u·π/2)`, so fading out it is a cosine: one sound out
+    /// and another in over the same frames keep the squares of their gains
+    /// at 1, and unrelated sounds their power.
+    EqualPower,
+}
+
+impl FadeShape {
+    /// The gain at `u`, 0..=1.
+    pub fn gain(self, u: f32) -> f32 {
+        match self {
+            FadeShape::Linear => u,
+            FadeShape::EqualPower => (u * std::f32::consts::FRAC_PI_2).sin(),
+        }
+    }
+
+    /// `old` fading out and `new` fading in, `t` (0..=1) of the way.
+    pub(crate) fn mix(self, old: f32, new: f32, t: f32) -> f32 {
+        match self {
+            FadeShape::Linear => old + t * (new - old),
+            FadeShape::EqualPower => old * self.gain(1.0 - t) + new * self.gain(t),
+        }
+    }
+}
+
 /// A piece of audio on the timeline.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -148,9 +178,11 @@ pub struct Clip {
     pub pitch: ClipPitch,
     /// `0..=16`.
     pub gain: f32,
-    /// Seconds from silence at the start and to it at the end, by a line.
+    /// Seconds from silence at the start and to it at the end.
     pub fade_in: f64,
     pub fade_out: f64,
+    /// How both fades run.
+    pub fade_shape: FadeShape,
 }
 
 /// How long a delay is.

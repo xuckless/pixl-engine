@@ -8,6 +8,7 @@
 //! | [`ColourSpaceRef::AcesCct`] | ACES AP1, the ACES white (x 0.32168, y 0.33767) | ACEScct (S-2016-001) |
 //! | [`ColourSpaceRef::DavinciIntermediate`] | DaVinci Wide Gamut, D65 | DaVinci Intermediate |
 //! | [`ColourSpaceRef::PixlLog`] | PixlRGB, D65 (the working space's own) | the models' log, gain 64, peak 8 |
+//! | [`ColourSpaceRef::Camera`] | the camera's own, D65 | [`camera_log`](crate::color::camera_log) |
 //!
 //! **The way in**, per pixel: the working space's linear values to the
 //! space's linear primaries by one 3×3 matrix (none for `PixlLog`), then the
@@ -50,12 +51,15 @@
 //! PixlLog above about 110) decodes past `f32`'s range, which the check
 //! after the stage refuses (`Invariant`), as every non-number is.
 //!
-//! No ICC profile describes these spaces and no file is written in them: a
-//! log space is a grading space only. `ConvertTo`, `Assign`, `ToneMap`,
-//! `Expand` and `sdr.to` refuse one by field.
+//! No ICC profile describes these spaces and no file is written in them:
+//! `ConvertTo`, `Assign`, `ToneMap`, `Expand` and `sdr.to` refuse one by
+//! field. A camera's curve is also a source's colour (a frame or picture
+//! stated in it enters through this move) and an `EncodeFrame` signal; the
+//! other three are grading spaces only.
 //!
 //! [`ModelEncoding::Log`]: crate::ai::ModelEncoding::Log
 
+use crate::color::camera_log::{CameraLog, Shape};
 use crate::color::cms::AnalyticParts;
 use crate::color::hdr::{self, Mat3};
 use crate::color::{ColourSpaceRef, pixlrgb};
@@ -94,11 +98,13 @@ pub(crate) const PIXL_LOG_GAIN: f32 = 64.0;
 pub(crate) const PIXL_LOG_PEAK: f32 = 8.0;
 
 /// One of the log encodings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum LogCurve {
     AcesCct,
     DavinciIntermediate,
     PixlLog,
+    /// A camera's, with its constants worked out once.
+    Camera(CameraLog, Shape),
 }
 
 impl LogCurve {
@@ -108,8 +114,13 @@ impl LogCurve {
             ColourSpaceRef::AcesCct => Some(LogCurve::AcesCct),
             ColourSpaceRef::DavinciIntermediate => Some(LogCurve::DavinciIntermediate),
             ColourSpaceRef::PixlLog => Some(LogCurve::PixlLog),
+            ColourSpaceRef::Camera(camera) => Some(LogCurve::camera(*camera)),
             _ => None,
         }
+    }
+
+    pub(crate) fn camera(camera: CameraLog) -> LogCurve {
+        LogCurve::Camera(camera, camera.shape())
     }
 
     /// Linear → encoded, in `f64`.
@@ -134,6 +145,7 @@ impl LogCurve {
                 let (gain, n) = pixl_log();
                 ((gain * x.abs()).ln_1p() / n).copysign(x)
             }
+            LogCurve::Camera(_, shape) => shape.encode(x),
         }
     }
 
@@ -161,6 +173,7 @@ impl LogCurve {
                 let (gain, n) = pixl_log();
                 ((y.abs() * n).exp_m1() / gain).copysign(y)
             }
+            LogCurve::Camera(_, shape) => shape.decode(y),
         }
     }
 
@@ -177,6 +190,7 @@ impl LogCurve {
             }
             LogCurve::DavinciIntermediate => Some(pixlrgb::into_primaries(DWG_XY)),
             LogCurve::PixlLog => None,
+            LogCurve::Camera(camera, _) => Some(pixlrgb::into_primaries(camera.primaries())),
         }
     }
 
@@ -188,6 +202,7 @@ impl LogCurve {
             LogCurve::AcesCct => rgb_to_xyz_white(AP1_XY, ACES_WHITE_XY),
             LogCurve::DavinciIntermediate => rgb_to_xyz_white(DWG_XY, D65_XY),
             LogCurve::PixlLog => pixlrgb::rgb_to_xyz(),
+            LogCurve::Camera(camera, _) => rgb_to_xyz_white(camera.primaries(), D65_XY),
         };
         [m[1][0] as f32, m[1][1] as f32, m[1][2] as f32]
     }
@@ -197,6 +212,7 @@ impl LogCurve {
             LogCurve::AcesCct => "ACEScct (AP1, the ACES white, Bradford from D65)",
             LogCurve::DavinciIntermediate => "DaVinci Intermediate (DaVinci Wide Gamut, D65)",
             LogCurve::PixlLog => "PixlLog (PixlRGB, the models' log, gain 64, peak 8)",
+            LogCurve::Camera(camera, _) => camera.name(),
         }
     }
 }
@@ -261,17 +277,13 @@ impl LogMove {
     /// `common.wgsl`'s `curve`).
     pub(crate) fn device_parts(&self) -> AnalyticParts {
         let (gain, n) = pixl_log();
-        let (kind, a, b) = match self.curve {
-            LogCurve::AcesCct => (8, 0.0, 0.0),
-            LogCurve::DavinciIntermediate => (10, 0.0, 0.0),
-            LogCurve::PixlLog => (12, gain, n),
+        let (kind, words) = match self.curve {
+            LogCurve::AcesCct => (8, [0; 2]),
+            LogCurve::DavinciIntermediate => (10, [0; 2]),
+            LogCurve::PixlLog => (12, [(gain as f32).to_bits(), (n as f32).to_bits()]),
+            LogCurve::Camera(camera, _) => (16, [camera.row(), 0]),
         };
-        let curve = [
-            kind + u32::from(!self.enter),
-            (a as f32).to_bits(),
-            (b as f32).to_bits(),
-            0,
-        ];
+        let curve = [kind + u32::from(!self.enter), words[0], words[1], 0];
         let moved = AnalyticParts {
             matrix: self.matrix,
             ..AnalyticParts::SAME
@@ -340,6 +352,7 @@ impl LogMove {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::color::camera_log::LogC3Ei;
 
     #[test]
     fn the_published_reference_values() {
@@ -370,12 +383,96 @@ mod tests {
         assert_eq!(p.encode(-0.5), -p.encode(0.5));
     }
 
+    /// Each camera curve's own document: 18 % grey, black (`x` = 0) and
+    /// primaries.
+    #[test]
+    fn the_cameras_grey_black_and_primaries() {
+        let c3 = |exposure_index| CameraLog::LogC3 { exposure_index };
+        let s_gamut3 = [[0.730, 0.280], [0.140, 0.855], [0.100, -0.050]];
+        let s_cine = [[0.766, 0.275], [0.225, 0.800], [0.089, -0.087]];
+        let awg3 = [[0.6840, 0.3130], [0.2210, 0.8480], [0.0861, -0.1020]];
+        for (camera, grey, black, primaries) in [
+            (
+                CameraLog::AppleLog,
+                0.488_272,
+                0.150_476,
+                [[0.708, 0.292], [0.170, 0.797], [0.131, 0.046]],
+            ),
+            (
+                CameraLog::SLog3SGamut3,
+                420.0 / 1023.0,
+                95.0 / 1023.0,
+                s_gamut3,
+            ),
+            (
+                CameraLog::SLog3SGamut3Cine,
+                420.0 / 1023.0,
+                95.0 / 1023.0,
+                s_cine,
+            ),
+            (
+                CameraLog::VLog,
+                0.423_311,
+                0.125,
+                [[0.730, 0.280], [0.165, 0.840], [0.100, -0.030]],
+            ),
+            (c3(LogC3Ei::Ei800), 0.391_007, 0.092_809, awg3),
+            (
+                CameraLog::LogC4,
+                0.278_396,
+                95.0 / 1023.0,
+                [[0.7347, 0.2653], [0.1424, 0.8576], [0.0991, -0.0308]],
+            ),
+            (
+                CameraLog::CanonLog3,
+                0.343_389,
+                0.125_122,
+                [[0.740, 0.270], [0.170, 1.140], [0.080, -0.100]],
+            ),
+        ] {
+            let curve = LogCurve::camera(camera);
+            for (x, want) in [(0.18, grey), (0.0, black)] {
+                let got = curve.encode(x);
+                assert!((got - want).abs() < 5e-6, "{camera:?} {x}: {got}");
+            }
+            assert_eq!(camera.primaries(), primaries, "{camera:?}");
+        }
+    }
+
+    /// LogC3's table, by its own construction: `a · cut + b` is 1/9 at every
+    /// exposure index, and the line meets the logarithm there.
+    #[test]
+    fn log_c3_joins_at_every_exposure_index() {
+        use LogC3Ei::*;
+        for exposure_index in [
+            Ei160, Ei200, Ei250, Ei320, Ei400, Ei500, Ei640, Ei800, Ei1000, Ei1280, Ei1600,
+        ] {
+            let shape = CameraLog::LogC3 { exposure_index }.shape();
+            let curve = LogCurve::camera(CameraLog::LogC3 { exposure_index });
+            let cut = [
+                0.005561, 0.006208, 0.006871, 0.007622, 0.008318, 0.009031, 0.009840, 0.010591,
+                0.011361, 0.012235, 0.013047,
+            ][exposure_index as usize];
+            let (below, above) = (curve.encode(cut), curve.encode(cut + 1e-9));
+            assert!((above - below).abs() < 5e-6, "{exposure_index:?} {shape:?}");
+        }
+    }
+
     #[test]
     fn every_curve_inverts() {
+        let c3 = LogCurve::camera(CameraLog::LogC3 {
+            exposure_index: LogC3Ei::Ei800,
+        });
         for c in [
             LogCurve::AcesCct,
             LogCurve::DavinciIntermediate,
             LogCurve::PixlLog,
+            LogCurve::camera(CameraLog::AppleLog),
+            LogCurve::camera(CameraLog::SLog3SGamut3),
+            LogCurve::camera(CameraLog::VLog),
+            c3,
+            LogCurve::camera(CameraLog::LogC4),
+            LogCurve::camera(CameraLog::CanonLog3),
         ] {
             for x in [
                 -0.05, -0.001, 0.0, 1e-4, 0.002, 0.0078, 0.18, 1.0, 4.0, 100.0,

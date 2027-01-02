@@ -87,7 +87,7 @@ memory-stats = "1.2"
 # WebGPU-conformant WGSL, for the web build to come.
 # Nothing native ships with it: Metal and the Vulkan loader are the
 # system's.
-wgpu = { version = "30", optional = true, default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "wgsl"] }
+wgpu = { version = "31", optional = true, default-features = false, features = ["std", "metal", "vulkan", "wgsl"] }
 pollster = { version = "1", optional = true }
 
 # Behind `libheif`: HEIC and AVIF through the system's libheif (LGPL). In no binary
@@ -100,7 +100,11 @@ four-cc = { version = "0.4", optional = true }              # the FourCC type li
 # versions and features wgpu already builds.
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = { version = "0.6.3", optional = true }
-objc2-metal = { version = "0.3.2", optional = true, default-features = false, features = ["std", "MTLAllocation", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture"] }
+objc2-metal = { version = "0.3.2", optional = true, default-features = false, features = ["std", "MTLAllocation", "MTLCommandQueue", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture"] }
+
+# A host's own Vulkan device by its handles (src/gpu/host.rs).
+[target.'cfg(any(target_os = "linux", target_os = "android", windows))'.dependencies]
+ash = { version = "0.38", optional = true, default-features = false, features = ["loaded", "std"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", optional = true, default-features = false, features = ["Win32_Foundation"] }
@@ -143,7 +147,7 @@ libheif = ["dep:libheif-rs", "dep:libheif-sys", "dep:four-cc"]  # read HEIC and 
 enhance = ["ort", "ort/coreml", "ort/cuda", "ort/directml", "ort/half", "dep:libloading"]  # ONNX Runtime for `ModelRef::Onnx` (src/ai/onnx.rs); a client's own runtime needs no feature
 schema = ["dep:schemars", "pixl-audio/schema"]  # Pass 99: `examples/schema.rs` writes the JSON Schema of every request, grade and report type to bindings/c/engine.schema.json; in no default, binding or release feature set
 vendored-jxl = ["jxl", "dep:jpegxl-src"]  # build libjxl from source and link it statically — for binaries that ship, so nothing points at Homebrew
-gpu = ["dep:wgpu", "dep:pollster", "dep:objc2", "dep:objc2-metal", "dep:windows"]  # the graph's GPU executor (src/gpu/, docs/engine/graph.md "The GPU executor"): Metal and Vulkan; in no default; the platform sets below ship it
+gpu = ["dep:wgpu", "dep:pollster", "dep:objc2", "dep:objc2-metal", "dep:windows", "dep:ash"]  # the graph's GPU executor (src/gpu/, docs/engine/graph.md "The GPU executor"): Metal and Vulkan; in no default; the platform sets below ship it
 # A test instrument, in no set and no default: with PIXL_WEBGPU_MIRROR naming
 # tools/webgpu/mirror.mjs, a GpuSession repeats its work on Dawn (Chrome's
 # WebGPU) and reads back Dawn's bytes (src/gpu/mirror.rs).

@@ -47,11 +47,14 @@ A payload is an ordinary serde struct; constants stand in it. A
 `ParamCurve { path, curve }` overrides one leaf by JSON pointer into the
 payload (`/exposure`, `/ops/0/Primary/exposure`; a vector leaf per
 component, `/offset/1`); each path at most once per node.
-`Curve = Constant | Keys(Vec<Key { at, value, interp: Step|Linear|Bezier { out, in_ } }>) | Expr { source, seed, inputs: Vec<(name, Uid)> } | Driven(Uid)`.
+`Curve = Constant | Keys(Vec<Key { at, value, interp: Step|Linear|EqualPower|Bezier { out, in_ } }>) | Expr { source, seed, inputs: Vec<(name, Uid)> } | Driven(Uid)`.
 Keys are held before the first and after the last; a segment runs by its
 left key's `interp`; Bezier is anim.rs's cubic in (seconds, value) solved
 for time (`anim::solve_u`, `anim::bez`), `out` an offset from the left key,
-`in_` from the right, each `dt` inside the segment. `Expr` evaluates
+`in_` from the right, each `dt` inside the segment. `EqualPower` is a fade of
+equal power: rising from `a` to `b`, `a + (b − a)·sin(u·π/2)`; falling,
+`b + (a − b)·cos(u·π/2)`, `u` 0..1 along the segment, so one sound out and one
+in keep the squares of their gains at 1. `Expr` evaluates
 `crate::expr` with its inputs' Scalars and `time`; `seed` keys its
 randomness (a stated field: the expression context needs one). A curve's
 inputs must output Scalar and are real dependencies (cycle-checked,
@@ -61,6 +64,29 @@ missing or non-numeric leaf is refused by `nodes[<uid>].curves[i].path`, and a
 negative sample on an unsigned field by `…curves[i].curve`). The leaves graphs
 animate and edit are set in place (`patch_typed_leaf` lists them); any other
 goes through JSON and back. A node with no curves is used as written.
+
+**Editing keys** (`curve_edit.rs`): `Curve::edited(&CurveEdit)` answers a new
+keyed curve; over C it is the call `edit_curve { curve, edit }`.
+
+- `InsertKey { at }` leaves the curve as it is (a Bezier is split by de
+  Casteljau at the `u` solving `x(u) = at`). Refused by `at` on a key, inside
+  an `EqualPower` segment, and where a half would need a handle outside itself
+  (both handles very long: their times cross far enough).
+- `MoveKey { index, at, value }` stays between its neighbours; handles are
+  offsets and go with the key, and one longer than its segment is shortened
+  along its own direction.
+- `RemoveKey { index }`: the joined segment keeps the earlier `interp`; a
+  Bezier takes the removed segment's far handle, or a zero one.
+- `AutoHandles` makes every segment a Bezier with thirds for handle times and
+  monotone Catmull-Rom tangents: an end key takes its line's slope `d`; an inner
+  one 0 where `d_(k−1)·d_k ≤ 0`, else
+  `(v_(k+1) − v_(k−1))/(t_(k+1) − t_(k−1))` held to `3·min(|d_(k−1)|, |d_k|)`.
+
+**Timecode** (`time.rs`): `timecode(t, rate, drop)` writes `HH:MM:SS:FF`, or
+`HH:MM:SS;FF` where it numbers drop-frame (29.97 and 59.94);
+`read_timecode(text, rate)` reads either back to the frame's exact time, and
+refuses by `text` a label drop-frame skips, or `;` at another rate. Over C:
+the calls `timecode { at, rate, drop }` and `read_timecode { text, rate }`.
 
 ## Ops: adding a node kind
 
@@ -133,6 +159,12 @@ the graph directly.
 Synchronous, pure in its inputs, keeps nothing. `roi` applies to every
 raster output (`None`: each one's extent). `NodeReport { uid, kind, at, micros, rect, cache_hit, exact, detail, device, parity }`;
 `RenderReport::transfers` lists every move between the CPU and a device.
+`RenderReport::region` is given exactly when `roi` is: `RegionReport {
+inexact }` names, in evaluation order and each once, the nodes the outputs
+stand on that measure what they see (`Op::exact`), one served from the cache
+included and one under a pinned value or hidden under an opaque picture left
+out. Empty: the region is the full render, cut. Nodes a driver reads are not
+in it: a driver is made over its whole picture.
 `placement` is `Cpu`, `Gpu(GpuTarget)` or `PerNode { gpu, cpu_nodes }`
 (see "The GPU executor").
 
@@ -296,19 +328,16 @@ is refused).
 
 `MemoryFrameRead { key, frame }` reads a decoder's own buffer,
 `Resources::files[key]`: `MemoryFrame` states its size, its `FrameLayout`
-(RGB in any order, grey, or YUV planar, two-plane or packed, with the
-matrix, range and siting), each plane's offset and stride, and its colour.
+(RGB interleaved in any order, planar or `r210`, grey, or YUV planar,
+two-plane or packed, with the matrix, range and siting), each plane's offset
+and stride, whether its lines are two fields (`FrameFields`: woven, or one
+field's kept and the other's interpolated), and its colour, a camera's log
+among them.
 `EncodeFrame { layout, signal, dither }` makes one for an encoder,
 → Encoded, its planes where `FrameLayout::packed` says; one rounding. The
 arithmetic is stated in `src/frame.rs`. A `FrameProvider` answers
 `Frame::Picture` or `Frame::Memory`. `EncodeFrame` and `FrameSourceRead` run
 where their placement says; `MemoryFrameRead` is made on the CPU. For hosts: [bring-your-own-codec.md](../guide/bring-your-own-codec.md).
-
-## Not yet
-
-Region exactness is per node (`exact`); the report does not yet name the
-measured nodes on a region's cone. There are no culling measures (focus per region, motion structure, perceptual hash) or `weights` plane; `Measure` carries the
-histograms, noise and scopes.
 
 ## Planes, masks, Subgraph and document content (nodes)
 
@@ -423,7 +452,7 @@ by tiles, for both devices: a pixel reads its tile's list.
   into chords of about two pixels, 64 at most.
 - A path is flattened once: a `Geometry` value keeps its outline (and each
   subpath's box) from the first reader on, and fills, strokes, `path_ink`,
-  `PathBoolean`, `PathOffset`, `PathPoint` and text on a path read it. It is
+  `PathBoolean`, `PathOffset`, `PathPoint`, `PathAlong` and text on a path read it. It is
   immutable, so never stale. The cache charges the outline when the value is
   put in, made or not: its chord count is told from the knots alone.
 - An outline is in canvas pixels, so a zoom does not make it again: the key of a
@@ -672,12 +701,14 @@ the earlier to the later and mixes what meets. It explains motion only: an
 uncovered background or a cut shows as a mix of the two. The cost grows with
 `search²`. A `Timeline` clip asks for it by `between: Flow { rate, block, search }`.
 `transition::fade_curve` and `transition_curve` remain for audio gains and a
-`Composite`'s `opacity`. A clip's source time is a `Retime` in its own chain, so
+`Composite`'s `opacity`; `transition_curve` takes `Interp::EqualPower` as any
+other. An `AudioClip` states its `fade_shape` (`Linear` or `EqualPower`, which
+sets the `interp` of its fade curve; equal-power fades may not overlap). A clip's source time is a `Retime` in its own chain, so
 its opacity, geometry and transition curves share the track's clock.
 
 ### Lowerings (`lower/`)
 
-`graph_from_comp(comp, library, namespace)` / `graph_from_comp_with(.., &CompOptions { camera, audio })`:
+`graph_from_comp(comp, library, namespace)` / `graph_from_comp_with(.., &CompOptions { camera, audio, master, cuts, shadows })`:
 the comp and every comp under it are first checked as `export_lottie` checks
 them (cycles, self-mattes, animation and shutter ranges; refused by field, a
 cycle by `graph`), nesting is at most 16 and a lowering at most 65536 layers,
@@ -688,7 +719,8 @@ port, `Matrix4` for a stored 4×4, `Place` (Perspective with a camera), optional
 per-layer `ShutterIntegrate`, `Composite` with the matte on `mask`
 (`AlphaToPlane` or `LumaToPlane` with PixlRGB luma weights, `PlaneInvert`),
 nested comps as `Subgraph`. Output `"image"`; render it with `roi = (0,0,w,h)`.
-`graph_from_timeline(timeline, namespace)` (titles lower through the document `Text` content; the output is a `Crop` to the canvas, as a comp's is) / `graph_from_timeline_with(.., Some(TimelineAudio))`:
+`graph_from_timeline(timeline, namespace)` (titles lower through the document `Text` content; the output is a `Crop` to the canvas, as a comp's is) / `graph_from_timeline_with(.., Some(TimelineAudio), Some(&GraphMaster))`
+(a stated master takes `"image"` through [master.md](master.md#a-master-on-any-graph-srcgraphlowermasterrs)):
 a `Sequence` per track composited bottom-up, track grades as `GradeOps` chosen
 by a `Switch`, audio clips as `AudioSource → AudioGain → AudioMix`; outputs
 `"image"`, `"audio"`. Keys for the caller's resources: `frame_source_key`,
@@ -716,13 +748,22 @@ are the one keyframe conversion.
 | `CornerPin` | Image → Image | `src`, `dst` | Whole |
 | `MaskStabilise`, `MaskTransport` | frames (+masks/mask) → Plane | window + flow params (`flow_block` 1..=256, `search` 0..=256) | Whole |
 | `AlphaToPlane`, `LumaToPlane`, `Matrix4` | Image → Plane; → Transform | none; `matrix` | rect |
+| `BlendRange` | Image → Plane | `space`, `weights`, `range`: Photoshop's Blend If for one channel of a picture; a clear pixel shows in full | rect |
 | `SetAlpha` | Image (+ `plane`) → Image | none: the plane as the picture's alpha, or opaque without one | rect |
 | `Mix` | Image `under`, Image `over` (+ `mask`) → Image | `opacity`: `under` moved toward `over` by `w = opacity × mask`, colour and alpha, premultiplied | rect |
 | `AudioSource` | → Audio | `key`, `window` | block `[at, at+span.duration)` |
 | `AudioUnit` | Audio → Audio | a unit of the runtime ([audio.md](audio.md)) | refused in a `render`; played by `graph::audio::compile` |
 | `AudioMix`, `AudioResample`, `AudioGain`, `AudioDuck`, `AudioEq`, `AudioPeaks`, `AudioLevel` | Audio → Audio / Measurement / Scalar | see docs on each | — |
 | `TrimPath`, `MorphPath`, `PathPoint`, `RepeaterTransform` | Geometry/Transform | see docs | — |
+| `PathAlong` | `path` Geometry → Scalar | `distance` (pixels of arc along the first subpath, held at its ends), `read` (`X`, `Y`, `Angle`): a path as a motion curve, read by a `Driven` parameter; `Angle` is the tangent in degrees from +x, y down, -180..=180 | — |
 | `TextAnimator` | `path` Geometry, `glyphs` Glyphs → Geometry | `range_start`, `range_end`, `feather`, `offset`, `rotation_degrees`, `scale` (per-glyph weights from `anim::char_weights` over the text's characters; each glyph turns and scales about its laid-out anchor; animate the numbers by curves; the old opacity multiplier needs a picture and is not here) | — |
+
+`SvgFilter` (`source` Image, `image…` Image → Image) is one SVG `<filter>`:
+`region` and `steps` (a primitive, its subregion and its space each), lengths in
+canvas pixels. It computes on premultiplied RGBA with sRGB primaries held to
+`0..=1`, so nothing past sRGB's range passes through it. It reads and makes its
+whole region (extent and reach), so a region render is the full render cut.
+Region pixels × steps at most 2²⁹. It is the CPU's: no GPU kernel.
 
 `Glow` and `LightRays` screen their light over linear samples: `1 − (1 − x)(1 − y)`
 while neither passes 1 and `max(x, y)` above it, so a highlight is never
@@ -803,11 +844,11 @@ whole sensor (LibRaw's unpack has no window).
 | `MasterGuard` | before, image → Image | — | per pixel | yes | the master's guard after each grade stage and layer composite ([colour.md](colour.md)) |
 | `HeadroomCeiling`, `DisplayToneMap`, `GamutCompression` | image → Image | peak, ceiling / peak / target, reach | per pixel; Whole when measured | as reach | the master's egress steps; `GamutCompression` with a `Stated { primaries }` target is `ConvertTo`'s `Compress` (the final guard first, its count on the line) |
 | `Framing`, `Resample` | image → Image | framing / width, height, resampler (not `Ai`) | the warp's source rect; the kernel's support | yes | `framing`, `PixelSpec`'s resize |
-| `Measure` | image, metadata? → Measurement(`ImageStats`) | measure, signal (`Some` exactly with `at: Output`: the values a sink would write in it) | Whole | yes | `ConvertRequest::measure` |
+| `Measure` | image, metadata?, weights? (plane, on the image's rectangle, `0..=1`) → Measurement(`ImageStats`) | measure, signal (`Some` exactly with `at: Output`: the values a sink would write in it) | Whole | yes | `ConvertRequest::measure` |
 | `InspectPlane` | image → Plane (Weight) | inspect (`Headroom { stops }`, `GamutWarning {…}`) | per pixel | yes | `Inspect::Headroom`, `GamutWarning` |
 | `GradeProbe` | image → Plane (Coverage, Key) | stages, plane (`Group { group }`, `Qualifier { qualifier }`) | the grade's reach | yes | `Inspect::GroupMask`, `QualifierKey`, the grade probe |
 | `PlaneImage` | plane → Image | — | per pixel | yes | a plane shown beside the render |
-| `ImageAnalysis` | image → Measurement(report) | analysis (`Segment(SegmentFrame)`, `PromptEmbedding { encoder, guide }`, `Faces(FacesFrame)`, `Upright`, `LateralCa`, `HealSource`) | Whole | no | `segment`, `prompt_embedding`, `faces`, `suggest_upright`, `suggest_lateral_ca`, `suggest_heal_source` on a graph image |
+| `ImageAnalysis` | image → Measurement(report) | analysis (`Segment(SegmentFrame)`, `PromptEmbedding { encoder, guide }`, `Faces(FacesFrame)`, `Upright`, `LateralCa`, `HealSource`, `Focus { band }`, `MotionBlur { max_length }`, `LookAlike`) | Whole | no | `segment`, `prompt_embedding`, `faces`, `suggest_upright`, `suggest_lateral_ca`, `suggest_heal_source` on a graph image; the culling measures ([below](#culling-measures)) |
 | `PromptSegment` | embedding → Measurement(`PromptSegmentReport`) | request | Whole | no | `segment_prompt` |
 | `MaskMeasure` | mask, compare*, depth? → Measurement(`MaskMeasureReport`) | threshold, compare (one per plane), boundary_tolerance, depth (`Some` exactly with a depth plane) | Whole | no | `measure_mask` on planes |
 | `RawNoise` | → Measurement(`RawNoiseReport`) | request | — | no | `raw_noise` (reads its own file: the photosites before any develop) |
@@ -886,7 +927,8 @@ Groups nest 16 deep at most, `Subgraph`s 64. An adjustment layer is an `Adjustme
 is below it (`decode/psd_adjust.rs`): Levels, Curves (the natural spline through
 the file's points, as 256 codes), Exposure, Invert, Posterize, Threshold,
 Gradient Map, Channel Mixer and Selective Color, on the encoded values of
-`blend_space` (exposure in linear light). Layers clipped to a picture layer
+`blend_space` (exposure in linear light). What else a PSD states is in
+[import.md](import.md#psd-in-full). Layers clipped to a picture layer
 or a group, adjustments among them, are drawn on it made opaque and take its
 alpha back (`SetAlpha`); the whole then has the base's blend, opacity and mask.
 That is Photoshop's own default: a layer that states otherwise (`clbl`), a
@@ -924,6 +966,34 @@ Components are `Graph`s; an instance is a `Subgraph` node, overrides are
 `Edit`s on its inner graph (`ProjectFile`/`Page` I/O is not migrated). Variants
 are separate component graphs or a `Switch`; slots are `SubgraphInput`s.
 
+### Culling measures
+
+`ImageAnalysis`'s `Focus`, `MotionBlur` and `LookAlike` (`src/analyze/cull.rs`)
+are numbers of one luma plane, BT.709's weights on the sRGB-encoded values of
+the frame (whole, SDR, at the canvas origin, as every analysis reads it). None
+holds a threshold: the caller says what is sharp, blurred or alike.
+
+- **`Focus { band: [fine, coarse] }`** → `FocusReport`: the variance of the
+  4-neighbour Laplacian over the pixels with four neighbours, and the mean
+  square of `G_fine − G_coarse` (the engine's Gaussian, mirrored edges,
+  `0 < fine < coarse <= 100` px). Both rise with contrast and noise too: they
+  rank frames of one scene.
+- **`MotionBlur { max_length }`** → `MotionBlurReport`: from **gradients**,
+  not the spectrum. The angle is the direction of least gradient energy
+  (structure tensor), in the grade's `MotionBlur` convention, with its
+  `coherence`; the length is the lag in `1..=max_length` (`2..=500`) where the
+  autocorrelation of the derivative along that direction is lowest (Yitzhaky
+  and Kopeika), with the dip's `depth` (at or below 0: no dip). Limits: one
+  straight, even motion of the whole frame on detail in every direction; a
+  scene's own one-way edges read as motion along them, a repeating pattern puts
+  its period in the length, and under 2 px cannot be told from none. A flat
+  picture has no estimate.
+- **`LookAlike`** → `LookAlikeReport { hash: [u32; 2] }`: the picture averaged
+  by area to 32 × 32, each mean rounded to 2⁻²⁴, their mean taken away, the
+  8 × 8 lowest frequencies of the DCT-II, bit `u + 8·v` set where a
+  coefficient is above the median of the 64. `LookAlikeReport::distance` is the
+  Hamming distance, `0..=64`. A flat picture is all zeros.
+
 ### Multi-still and print nodes (`nodes/multi/`, `nodes/print/`)
 
 Inputs are the graph's linear PixlRGB `f32` images (`FocusStack` therefore compares linear luma and
@@ -935,12 +1005,20 @@ copies `f32`, not the file's codes). The maths is the `multi`/`print` modules' k
 | `AlignTranslation` | reference, moving → Measurement(`AlignReport`) | max_shift | Whole | no | `align_translation` |
 | `MergeHdr` | frames (variadic) → Image | frames `[HdrExposure { exposure_ev, shift_px }]`, headroom_nits | Whole | yes | `merge_hdr` |
 | `FocusStack` | frames (variadic, at least two) → Image | — | Whole | yes | `focus_stack` |
+| `FrameUse` | frames (variadic) → Measurement(`FrameUseReport`) | of (`MergeHdr(…)` or `FocusStack({})`, the merge's own payload) | Whole | yes | — |
 | `CmykSeparations` | image, spots (variadic Plane) → Plates | profile (`FileSource`), spots `[SpotColour { name, alternate: Cmyk([f32;4]) \| Lab { l, a, b } }]` | Whole | yes | `separations` |
 | `PlateTrap` | plates → Plates | width (final px), scale (render px per final px), min_step (density) | Whole | no | — |
 | `PlateOverprint` | under, over (Plates), mask (optional Plane) → Plates | meeting (`Knockout`, `Overprint { inks, zero: Clears \| Leaves }`) | Whole | yes | — |
 | `PlateProof` | plates → Image | canvas, profile (`FileSource`) | Whole | yes | — |
 | `EncodePlates` | plates → Encoded | — | Whole | yes | — |
 | `Preflight` | image → Measurement(`PreflightReport`) | profile, total_ink_limit, min_dot, resolution (`NotChecked`, `Check { effective_ppi, ppi_minimum }`) | Whole | no | `preflight` |
+
+`FrameUse` says how much of each frame a merge or a stack of the same frames
+and payload uses: its share of all the weight, and the share of pixels where it
+weighs most (ties to the earliest; a pixel no frame weighs is no one's, so the
+shares can sum below 1). A merge's weights are the triangle weights of the
+samples it adds, over the three channels; a stack gives each pixel whole to one
+frame, so both shares are that frame's share of the pixels.
 
 `Value::Plates` holds named 8-bit plates at one rectangle (C, M, Y, K, then
 spots). A spot is the caller's `SpotColour`: a name and a CMYK or Lab
@@ -1346,23 +1424,24 @@ case of theirs has run.
 | GlyphColourLayers | `glyph_layers`: each glyph's steps (fills, clips, layers, gradients) run at each pixel of the 64-pixel tiles they reach, `fill_coverage` shared with `vector`; a clip or layer nested past 16 is refused. A bitmap or SVG glyph is made and moved into place by the CPU's own code and uploaded. Straight colour under a coverage within rounding of 0 may be the ground's on one device and the layer's on the other | Spatial |
 | GpuFrameRead | `frame_ingest` | Exact |
 | PixelSource, Still, RasterImage | `frame_unpack` on the samples as stored ("A source's samples" above): range, premultiplication and the move as the CPU node does them; `RasterImage`'s grey three times, with no alpha plane when every alpha is full. ICC, a Little CMS move, an applied gain map and a source past one binding are refused | Pointwise |
-| FrameSourceRead | `frame_unpack` on the decoder's bytes, uploaded as they stand (no float copy): codes, range, chroma siting, YUV's matrix, alpha, then the move `pipeline::ingest` makes. Every `FrameLayout`; a `Frame::Picture` and a colour stated as an ICC profile are refused (their way in is the CPU's) | Pointwise |
+| FrameSourceRead | `frame_unpack` on the decoder's bytes, uploaded as they stand (no float copy): codes, range, chroma siting, YUV's matrix, fields, alpha, then the move `pipeline::ingest` makes. Every `FrameLayout`; a `Frame::Picture` and a colour stated as an ICC profile are refused (their way in is the CPU's) | Pointwise |
 | EncodeFrame | `frame_pack`, a thread a word of the frame: the move out of working light, gamut compression, then layout, range, chroma, matrix, alpha, dither and the one rounding, as `frame::Encoded::write`. Every `FrameLayout`. An HDR signal (its MaxCLL and MaxFALL are measured on the CPU) and one through an ICC profile have none | Pointwise; of 8 and 10 bits a code at most one off, 76 in 1.2 million. For who wants bytes: where the device shares the CPU's memory (Apple's) a picture left as floats comes back sooner, 27 ms of a 4K video frame to 38 on an M2 Pro |
 | DeepFlatten | `deep_flatten` on a list of the samples' fragments, then `scene_resolve` | Pointwise |
 | SceneRender, SceneDepth | `scene`, one dispatch a lens point, over all of a pixel's coverage samples; for each, the nearest opaque fragment, then the blended ones in front of it nearest first until nothing behind shows, shaded as `shade.rs` does. In a `SceneRender`, opaque draws between the near and far planes are the card's: projected on the device, drawn by a render pipeline into the number of the nearest triangle at each sample, its fragments testing coverage and depth by the kernel's own code ([scene.md](scene.md)). For every other draw the CPU's own code clips, projects, culls and bins the triangles into the 16-pixel tiles; `scene_expand` makes each edge's constant for its tile in double-single, so f32 decides coverage as f64 does. `scene_resolve` divides by alpha, exposes and counts the peak the stated headroom is held to (refused when the counts are read). Shadow maps are drawn by the same kernel into the scratch, one dispatch a map, before the picture; a material's maps and the environments' lie in its table (a picture made on the device is copied there by `scene_texels`, never read back; [scene.md](scene.md)), as do a traced reflection's tree of boxes and triangles, which each fragment's rays walk. A shown environment is read where no solid fragment is. One unlit plane through a pinhole is Place's kernel | Vote; Warp for a placed plane |
 | RawDevelop (Scene) | `raw_scale`, `raw_balance`, `raw_opposed`, `raw_diffused`, then `raw_ppg`, `raw_ahd` with `raw_difference` and `raw_median`, `raw_markesteijn` or `raw_cells`, then `raw_finish` | Vote (Spatial with cell means or a learned demosaic) |
 
 **CPU-only by nature** (no raster output, or the work is a codec, a
-library, a model or a serial algorithm): Constant, Math, Matrix4,
+library, a model or a serial algorithm): BlendRange (its move into the stated
+space is the CPU's; no kernel is written), Constant, Math, Matrix4,
 Transform3, Camera, SubgraphInput, SourceMetadata,
-ImageAnalysis, Measure, MaskMeasure, RawNoise, Preflight; the nine Audio
+ImageAnalysis, Measure, MaskMeasure, FrameUse, RawNoise, Preflight; the nine Audio
 kinds; the path and text kinds (PathLiteral, VectorNetworkPaths,
 PathLiveShape, PathSimplify, PathRoundedCorners, PathOutlineStroke,
-PathBoolean, PathOffset, PathArrowhead, PathGroup, TrimPath, MorphPath, PathPoint,
+PathBoolean, PathOffset, PathArrowhead, PathGroup, TrimPath, MorphPath, PathPoint, PathAlong,
 RepeaterTransform, TextShape, TextLayout, TextMetrics, GlyphOutlines,
 TextAnimator, TextAnimatorOpacity); the scene values (SceneMesh,
 SceneImagePlane, SceneExtrude, SceneLight, SceneEnvironment, SceneMerge,
-SceneTransform); the deep kinds (SceneDeep, DeepFromImage, DeepMerge,
+SceneTransform, SceneShadow); the deep kinds (SceneDeep, DeepFromImage, DeepMerge,
 DeepHoldout, DeepLayer, DeepShutter); the simulations (Particles, Cloth, Fluid),
 which make scenes; trackers (PlanarTrack, Stabilise, AlignTranslation,
 OpticalFlow); sources and sinks (MemoryFrameRead, DecodeFile, RawDecode, RawEmbeddedPreview, JpegReconstruct, MasterCacheSource, MasterCacheSink,
@@ -1501,10 +1580,11 @@ picks the composite chain or one scene. glTF 2.0 imports through
 | `Camera` | transform → Camera | projection, depth_of_field, frame | — | `comp::Camera`, `place::Projection` |
 | `SceneMesh` | transform?, joints (variadic), five textures? → Scene | geometry (primitive or `Resources::meshes` key), morph, skin, material | — | `value::Mesh` |
 | `SceneImagePlane` | image, transform → Scene | resampler, opacity, shading | — | a 2D layer in 3D |
-| `SceneExtrude` | geometry, transform?, five textures? → Scene | depth, bevel, sides, material | — | extruded text |
+| `SceneExtrude` | geometry, transform?, five textures? → Scene | depth, bevel, sides, material, flatness | — | extruded text |
 | `SceneLight` | transform? → Scene | light | — | `value::Light` |
 | `SceneEnvironment` | image, transform? → Scene | brightness, background (`Hidden`, `Shown`) | the image whole | — |
 | The deep kinds | [scene.md](scene.md) "Deep pictures" | | the output's rectangle / exact | — |
 | `SceneMerge`, `SceneTransform` | scenes / scene, transform → Scene | — | — | — |
+| `SceneShadow` | scene → Scene | shadow (`casts`, `receives`) | — | — |
 | `SceneRender` | scene, camera → Image | antialiasing, shadows, reflections (`None`, `Traced`), exposure_stops, colour | the camera's frame / exact | the comp camera's parallax |
 | `SceneDepth` | scene, camera → Plane(Depth) | empty_depth | the camera's frame / exact | — |

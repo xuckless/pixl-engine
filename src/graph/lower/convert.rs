@@ -36,6 +36,7 @@ use std::sync::Arc;
 
 use super::LowerBuilder;
 use super::masks::mask_to_nodes;
+use super::master::{MasterOut, display_p3_sdr, ease, hold, look_step, to_white, way_out};
 use crate::analyze::MeasureAt;
 use crate::cancel::Cancel;
 use crate::color::SignalTransfer;
@@ -53,7 +54,6 @@ use crate::graph::nodes::composite::{Composite, LayerMix};
 use crate::graph::nodes::grade_ops::GradeOps;
 use crate::graph::nodes::pipeline::channels::Channels;
 use crate::graph::nodes::pipeline::decode_file::{DecodeFile, SourceGainMap};
-use crate::graph::nodes::pipeline::display_tone_map::DisplayToneMap;
 use crate::graph::nodes::pipeline::encode_file::{
     DirectSource, EncodeFile, HdrTransfer, LinearSpace, OutputSignal, SdrSignal, SdrSpace,
     write_encoded_file,
@@ -64,7 +64,6 @@ use crate::graph::nodes::pipeline::expand::Expand;
 use crate::graph::nodes::pipeline::framing::Framing;
 use crate::graph::nodes::pipeline::gamut_compression::{GamutCompression, GamutCompressionTarget};
 use crate::graph::nodes::pipeline::grade_probe::{GradeProbe, LayerPlane};
-use crate::graph::nodes::pipeline::headroom_ceiling::HeadroomCeiling;
 use crate::graph::nodes::pipeline::inspect_plane::{InspectKind, InspectPlane};
 use crate::graph::nodes::pipeline::jpeg_reconstruct::JpegReconstruct;
 use crate::graph::nodes::pipeline::lens_correction::LensCorrection;
@@ -171,7 +170,8 @@ pub fn sdr_space(space: &ColourSpaceRef, field: &str) -> Result<SdrSpace, PixlEr
         | ColourSpaceRef::Rec2100Hlg
         | ColourSpaceRef::AcesCct
         | ColourSpaceRef::DavinciIntermediate
-        | ColourSpaceRef::PixlLog => Err(PixlError::invalid(
+        | ColourSpaceRef::PixlLog
+        | ColourSpaceRef::Camera(_) => Err(PixlError::invalid(
             field,
             format!("{} is not an SDR file space", space.name()),
         )),
@@ -317,7 +317,8 @@ fn signal_of(
         | ColourSpaceRef::Icc(_)
         | ColourSpaceRef::AcesCct
         | ColourSpaceRef::DavinciIntermediate
-        | ColourSpaceRef::PixlLog => Ok(OutputSignal::Sdr(SdrSignal {
+        | ColourSpaceRef::PixlLog
+        | ColourSpaceRef::Camera(_) => Ok(OutputSignal::Sdr(SdrSignal {
             space: sdr_space(space, field)?,
             intent,
             black_point_compensation,
@@ -561,21 +562,6 @@ fn scaled_region(region: Rect, from: Rect, sx: f64, sy: f64, (w, h): (u32, u32))
     Rect::new(x0, y0, (x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32)
 }
 
-/// The master's way out, as `master::output_for` picks it from the sink.
-#[derive(Clone, Copy)]
-enum MasterOut {
-    /// Display tone map, gamut step into Display P3, SDR Display P3.
-    Sdr,
-    /// The SDR base beside the held master, in a gain map.
-    BaseAndMap,
-    /// Gamut step into Rec.2020, PQ.
-    Pq,
-    /// The held master, linear PixlRGB, floats.
-    Linear,
-    /// Extended linear Display P3, floats; with headroom to the ceiling.
-    LinearP3 { headroom: bool },
-}
-
 /// What the colour policy adds after the source and before the sink.
 enum PolicyOut {
     Signal(OutputSignal),
@@ -596,7 +582,7 @@ enum PolicyOut {
 }
 
 /// A one-input node at `path` reading the image `from`.
-fn step(b: &mut LowerBuilder, path: &str, kind: NodeKind, from: Uid) -> Uid {
+pub(super) fn step(b: &mut LowerBuilder, path: &str, kind: NodeKind, from: Uid) -> Uid {
     b.add(path, kind, &[("image", from)], Vec::new())
 }
 
@@ -1777,19 +1763,7 @@ pub fn graph_from_convert_request(
             Some(s.clone())
         }
         PolicyOut::Master { look, .. } => {
-            match look {
-                RawLook::Pixl { version } => {
-                    cur = step(
-                        &mut b,
-                        "color/look",
-                        NodeKind::MasterLook(MasterLook {
-                            look: MasterLookKind::Pixl { version: *version },
-                        }),
-                        cur,
-                    );
-                }
-                RawLook::Colorimetric => {}
-            }
+            cur = look_step(&mut b, *look, cur);
             // The profile's curve runs after the seam, so a render from a
             // cache runs it too.
             if let Some(RawMode::Scene {
@@ -2137,49 +2111,8 @@ pub fn graph_from_convert_request(
                 ..
             },
         ) => {
-            let rolled_from = match (peak, ceiling) {
-                (MasterPeak::Nits(n), Some(c)) => {
-                    MasterPeak::Nits(n.min(master::ceiling_nits(*c, *n)))
-                }
-                (MasterPeak::Nits(_) | MasterPeak::Measured, None)
-                | (MasterPeak::Measured, Some(_)) => *peak,
-            };
-            if let Some(c) = ceiling {
-                cur = step(
-                    &mut b,
-                    "color/ceiling",
-                    NodeKind::HeadroomCeiling(HeadroomCeiling {
-                        peak: *peak,
-                        ceiling: *c,
-                    }),
-                    cur,
-                );
-            }
-            let to_white = |b: &mut LowerBuilder, cur: Uid| {
-                step(
-                    b,
-                    "color/display_tone_map",
-                    NodeKind::DisplayToneMap(DisplayToneMap { peak: rolled_from }),
-                    cur,
-                )
-            };
-            let gamut = |b: &mut LowerBuilder, target, cur: Uid| {
-                b.add(
-                    "color/gamut",
-                    NodeKind::GamutCompression(GamutCompression {
-                        target,
-                        reach: *reach,
-                    }),
-                    &[("image", cur)],
-                    Vec::new(),
-                )
-            };
-            let p3 = OutputSignal::Sdr(SdrSignal {
-                space: SdrSpace::DisplayP3,
-                intent: RenderingIntent::RelativeColorimetric,
-                black_point_compensation: false,
-                gamut: GamutMap::Clip,
-            });
+            let (held, rolled_from) = hold(&mut b, *peak, *ceiling, cur);
+            cur = held;
             // The SDR companion: the held master at its own size, then to
             // white and into Display P3, 8 bits.
             if let Some(c) = companion {
@@ -2202,19 +2135,12 @@ pub fn graph_from_convert_request(
                         small,
                     );
                 }
-                small = step(
-                    &mut b,
-                    "companion/display_tone_map",
-                    NodeKind::DisplayToneMap(DisplayToneMap { peak: rolled_from }),
-                    small,
-                );
-                small = step(
+                small = to_white(&mut b, "companion/display_tone_map", rolled_from, small);
+                small = ease(
                     &mut b,
                     "companion/gamut",
-                    NodeKind::GamutCompression(GamutCompression {
-                        target: GamutCompressionTarget::DisplayP3,
-                        reach: *reach,
-                    }),
+                    GamutCompressionTarget::DisplayP3,
+                    *reach,
                     small,
                 );
                 let sink = b.add(
@@ -2224,7 +2150,7 @@ pub fn graph_from_convert_request(
                             sample: PixelSample::U8,
                         },
                         direct: None,
-                        signal: p3.clone(),
+                        signal: display_p3_sdr(),
                         depth: Depth::Eight,
                         dither: request.dither,
                         alpha,
@@ -2236,39 +2162,12 @@ pub fn graph_from_convert_request(
                 );
                 extra.push((COMPANION_OUTPUT, sink));
             }
-            match out {
-                MasterOut::Sdr => {
-                    cur = to_white(&mut b, cur);
-                    cur = gamut(&mut b, GamutCompressionTarget::DisplayP3, cur);
-                    p3
-                }
-                MasterOut::BaseAndMap => {
-                    alternate = Some(cur);
-                    cur = to_white(&mut b, cur);
-                    cur = gamut(&mut b, GamutCompressionTarget::DisplayP3, cur);
-                    p3
-                }
-                MasterOut::Pq => {
-                    cur = gamut(&mut b, GamutCompressionTarget::Rec2020, cur);
-                    OutputSignal::Hdr {
-                        transfer: HdrTransfer::Pq,
-                        peak_nits: master::MAX_NITS,
-                        limit: HdrLimit::Clip,
-                    }
-                }
-                MasterOut::Linear => OutputSignal::Linear {
-                    space: LinearSpace::PixlRgb,
-                },
-                MasterOut::LinearP3 { headroom } => {
-                    if !headroom {
-                        cur = to_white(&mut b, cur);
-                    }
-                    cur = gamut(&mut b, GamutCompressionTarget::DisplayP3, cur);
-                    OutputSignal::Linear {
-                        space: LinearSpace::DisplayP3,
-                    }
-                }
+            if matches!(out, MasterOut::BaseAndMap) {
+                alternate = Some(cur);
             }
+            let (shown, signal) = way_out(&mut b, *out, rolled_from, *reach, cur);
+            cur = shown;
+            signal
         }
         (None, PolicyOut::Signal(_) | PolicyOut::ToneMap(..) | PolicyOut::Expand(..)) => {
             return Err(PixlError::invariant(

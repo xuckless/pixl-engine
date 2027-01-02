@@ -273,11 +273,6 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
     let limits = adapter.limits();
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("pixl"),
-        // What importing a platform's texture takes, where the driver has it
-        // (`GpuTexture` refuses where it does not).
-        required_features: adapter.features()
-            & (wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32
-                | wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF),
         required_limits: limits.clone(),
         ..Default::default()
     }))
@@ -2214,8 +2209,7 @@ pub(crate) mod tests {
                 .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
             naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),
-                // `unpack2x16float`, which Metal and Vulkan have.
-                naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
+                naga::valid::Capabilities::empty(),
             )
             .validate(&module)
             .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));

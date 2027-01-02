@@ -1,6 +1,8 @@
 //! Import through the public API: small files written here, whose pixels
 //! follow from what they say. Every picture is 20 × 20.
 
+#[path = "common/cmyk.rs"]
+mod cmyk;
 #[path = "common/import.rs"]
 mod import;
 
@@ -39,6 +41,10 @@ struct Layer {
     mask: Option<([u32; 4], u8, u8)>,
     /// Tagged blocks of the record.
     blocks: Vec<([u8; 4], Vec<u8>)>,
+    /// The Blend If ranges, eight bytes a channel, the composite grey first.
+    ranges: Vec<u8>,
+    /// The mask record's density of the user mask.
+    density: Option<u8>,
 }
 
 impl Layer {
@@ -55,6 +61,8 @@ impl Layer {
             colour_channels: 3,
             mask: None,
             blocks: Vec::new(),
+            ranges: Vec::new(),
+            density: None,
         }
     }
 
@@ -98,7 +106,19 @@ impl Layer {
         record.extend((channels.len() as u16).to_be_bytes());
         let mut pixels = Vec::new();
         for (id, plane, width) in channels {
-            let data = form.encode(&[plane], width);
+            // A deeper file holds the same values: `v / 255` of full scale.
+            let plane: Vec<u8> = match form.depth {
+                16 => plane
+                    .iter()
+                    .flat_map(|&v| (u16::from(v) * 257).to_be_bytes())
+                    .collect(),
+                32 => plane
+                    .iter()
+                    .flat_map(|&v| (f32::from(v) / 255.0).to_be_bytes())
+                    .collect(),
+                _ => plane,
+            };
+            let data = form.encode(&[plane], width * usize::from(form.depth) / 8);
             record.extend(id.to_be_bytes());
             form.length(&mut record, data.len() + 2);
             pixels.extend(form.compression.to_be_bytes());
@@ -113,12 +133,18 @@ impl Layer {
             Some((rect, _, outside)) => {
                 extra.extend(20u32.to_be_bytes());
                 extra.extend(rect.map(u32::to_be_bytes).concat());
-                extra.extend([outside, 0, 0, 0]);
+                // Flag bit 4: parameters follow, here the density alone.
+                match self.density {
+                    Some(density) => extra.extend([outside, 0x10, 1, density]),
+                    None => extra.extend([outside, 0, 0, 0]),
+                }
             }
             None => extra.extend(0u32.to_be_bytes()),
         }
-        // No blending ranges, an empty name padded to four bytes.
-        extra.extend([0; 8]);
+        // The blending ranges, then an empty name padded to four bytes.
+        extra.extend((self.ranges.len() as u32).to_be_bytes());
+        extra.extend(&self.ranges);
+        extra.extend([0; 4]);
         for (key, data) in &self.blocks {
             extra.extend(b"8BIM");
             extra.extend(key);
@@ -138,11 +164,13 @@ impl Layer {
 struct Form {
     psb: bool,
     compression: u16,
+    depth: u16,
 }
 
 const RAW: Form = Form {
     psb: false,
     compression: 0,
+    depth: 8,
 };
 
 impl Form {
@@ -187,16 +215,21 @@ fn psd_file(
     merged: Option<&[Vec<u8>]>,
     form: Form,
 ) -> Vec<u8> {
-    let grey = layers.iter().any(|l| l.colour_channels == 1);
+    let channels = layers.first().map_or(3, |l| l.colour_channels as u16);
     let layers: Vec<_> = layers.iter().map(|l| l.bytes(form)).collect();
-    let channels: u16 = if grey { 1 } else { 3 };
     let mut out = b"8BPS".to_vec();
     out.extend(if form.psb { 2u16 } else { 1 }.to_be_bytes());
     out.extend([0; 6]);
     out.extend(channels.to_be_bytes());
     out.extend([20u32.to_be_bytes(), 20u32.to_be_bytes()].concat());
-    out.extend(8u16.to_be_bytes());
-    out.extend(if grey { 1u16 } else { 3 }.to_be_bytes());
+    out.extend(form.depth.to_be_bytes());
+    // Grayscale, CMYK or RGB by the colour channels.
+    let mode: u16 = match channels {
+        1 => 1,
+        4 => 4,
+        _ => 3,
+    };
+    out.extend(mode.to_be_bytes());
     out.extend(0u32.to_be_bytes());
     let mut resources = Vec::new();
     if let Some(icc) = icc {
@@ -214,8 +247,23 @@ fn psd_file(
         let mut info = (layers.len() as i16).to_be_bytes().to_vec();
         info.extend(layers.iter().flat_map(|l| &l.0));
         info.extend(layers.iter().flat_map(|l| &l.1));
-        form.length(&mut section, info.len());
-        section.extend(info);
+        if form.depth == 8 {
+            form.length(&mut section, info.len());
+            section.extend(info);
+        } else {
+            // A deeper document keeps its layers in the `Lr16` or `Lr32`
+            // block after an empty layer info and global mask.
+            form.length(&mut section, 0);
+            section.extend(0u32.to_be_bytes());
+            section.extend(if form.depth == 16 {
+                b"8BIMLr16"
+            } else {
+                b"8BIMLr32"
+            });
+            form.length(&mut section, info.len());
+            section.extend(&info);
+            section.extend(vec![0; (4 - info.len() % 4) % 4]);
+        }
     }
     form.length(&mut out, section.len());
     out.extend(section);
@@ -557,7 +605,11 @@ fn a_psd_and_a_psb_keep_every_sample_raw_or_packed() {
         ("PSB raw", true, 0),
         ("PSB packed", true, 1),
     ] {
-        let form = Form { psb, compression };
+        let form = Form {
+            psb,
+            compression,
+            ..RAW
+        };
         let file = psd_file(std::slice::from_ref(&layer), None, None, form);
         let (channels, data) = flat(&file, InputFormat::Psd, None).unwrap();
         assert_eq!(channels, 4, "{name}");
@@ -755,7 +807,10 @@ fn a_psd_says_what_is_not_applied() {
         ..Layer::grey(FULL, 100)
     };
     let notes = layered(&psd(&[filled]), None).unwrap().notes;
-    assert_eq!(notes, ["layer 0: not applied: fill opacity, layer effects"]);
+    assert_eq!(
+        notes,
+        ["layer 0: not applied: layer effects that cannot be read"]
+    );
 }
 
 /// Each adjustment over grey 100: what it makes of the code, or of the light.
@@ -1044,4 +1099,378 @@ fn a_gif_plays_its_frames() {
             }
         }
     }
+}
+
+// ── Descriptors, as layer effects and fill layers are written ────────────────
+
+/// A key or class id: four characters after a zero, else a length.
+fn id(s: &str) -> Vec<u8> {
+    let n = if s.len() == 4 { 0 } else { s.len() as u32 };
+    [&n.to_be_bytes()[..], s.as_bytes()].concat()
+}
+
+fn descriptor(class: &str, items: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut out = 0u32.to_be_bytes().to_vec();
+    out.extend(id(class));
+    out.extend((items.len() as u32).to_be_bytes());
+    for (key, value) in items {
+        out.extend(id(key));
+        out.extend(value);
+    }
+    out
+}
+
+fn object(class: &str, items: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    [b"Objc".to_vec(), descriptor(class, items)].concat()
+}
+
+fn number(v: f64) -> Vec<u8> {
+    [&b"UntF#Pnt"[..], &v.to_be_bytes()].concat()
+}
+
+fn yes() -> Vec<u8> {
+    [&b"bool"[..], &[1]].concat()
+}
+
+fn word(v: &str) -> Vec<u8> {
+    [b"enum".to_vec(), id("type"), id(v)].concat()
+}
+
+fn grey_colour(v: f64) -> Vec<u8> {
+    object(
+        "RGBC",
+        &[
+            ("Rd  ", number(v)),
+            ("Grn ", number(v)),
+            ("Bl  ", number(v)),
+        ],
+    )
+}
+
+/// An `lfx2` block of one effect.
+fn effect(key: &str, items: &[(&str, Vec<u8>)]) -> ([u8; 4], Vec<u8>) {
+    let root = descriptor("null", &[(key, object(key, items))]);
+    let data = [&[0u8, 0, 0, 0, 0, 0, 0, 16][..], &root].concat();
+    (*b"lfx2", data)
+}
+
+/// A fill layer's block.
+fn fill_block(key: &[u8; 4], items: &[(&str, Vec<u8>)]) -> ([u8; 4], Vec<u8>) {
+    let data = [&16u32.to_be_bytes()[..], &descriptor("null", items)].concat();
+    (*key, data)
+}
+
+/// A `vmsk` block: the rectangle over `x` and `y` (fractions of the canvas),
+/// its knots as 8.24 fixed point, vertical first.
+fn vector_mask(x: [f64; 2], y: [f64; 2]) -> ([u8; 4], Vec<u8>) {
+    let mut data = [3u32.to_be_bytes(), 0u32.to_be_bytes()].concat();
+    let mut record = |selector: u16, body: &[u8]| {
+        data.extend(selector.to_be_bytes());
+        data.extend(body);
+        data.extend(vec![0; 24 - body.len()]);
+    };
+    record(6, &[]);
+    record(0, &[0, 4, 0, 1]);
+    for (x, y) in [(x[0], y[0]), (x[1], y[0]), (x[1], y[1]), (x[0], y[1])] {
+        let fixed = |v: f64| ((v * f64::from(1 << 24)) as i32).to_be_bytes();
+        let point = [fixed(y), fixed(x)].concat();
+        record(1, &[&point[..], &point, &point].concat());
+    }
+    (*b"vmsk", data)
+}
+
+/// What the graph of `layers` over grey 100 shows.
+fn over_grey(layers: Vec<Layer>) -> Arc<ImageValue> {
+    let all: Vec<Layer> = std::iter::once(Layer::grey(FULL, 100))
+        .chain(layers)
+        .collect();
+    rendered(layered(&psd(&all), None).unwrap())
+}
+
+fn near(i: &ImageValue, at: [usize; 2], want: f64, name: &str) {
+    let (got, _) = sample(i, at[0], at[1]);
+    assert!((got - want).abs() < 2e-3, "{name} {at:?}: {got} {want}");
+}
+
+/// A 16-bit file holds `v × 257` and a 32-bit one linear floats, both in the
+/// `Lr16` or `Lr32` block: the flat decode refuses to composite them.
+#[test]
+fn a_psd_reads_deep_layers() {
+    for (name, depth, psb, compression, space, want) in [
+        ("16 raw", 16, false, 0, ColourSpaceRef::Srgb, light(100.0)),
+        (
+            "16 packed PSB",
+            16,
+            true,
+            1,
+            ColourSpaceRef::Srgb,
+            light(100.0),
+        ),
+        (
+            "32 raw",
+            32,
+            false,
+            0,
+            ColourSpaceRef::LinearSrgb,
+            100.0 / 255.0,
+        ),
+        (
+            "32 packed",
+            32,
+            false,
+            1,
+            ColourSpaceRef::LinearSrgb,
+            100.0 / 255.0,
+        ),
+    ] {
+        let form = Form {
+            psb,
+            compression,
+            depth,
+        };
+        let file = psd_file(&[Layer::grey(FULL, 100)], None, None, form);
+        let read = graph_from_psd(
+            &file,
+            &SourceColour::Stated { space },
+            &ColourSpaceRef::Srgb,
+            None,
+            Uid(1),
+        )
+        .unwrap();
+        near(&rendered(read), [3, 3], want, name);
+        assert!(
+            matches!(
+                flat(&file, InputFormat::Psd, None),
+                Err(PixlError::Unsupported { .. })
+            ),
+            "{name}"
+        );
+    }
+}
+
+/// CMYK is stored inverted and goes through the file's profile, else the
+/// caller's; the expected value is Little CMS's own transform of the inks.
+#[test]
+fn a_cmyk_psd_goes_through_a_cmyk_profile() {
+    let cmyk = cmyk::cmyk_profile();
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/pixlrgb/PixlRGB-linear.icc"
+    );
+    let transform: lcms2::Transform<[f32; 4], [f32; 3]> = lcms2::Transform::new_flags(
+        &lcms2::Profile::new_icc(&cmyk).unwrap(),
+        lcms2::PixelFormat::CMYK_FLT,
+        &lcms2::Profile::new_icc(&std::fs::read(path).unwrap()).unwrap(),
+        lcms2::PixelFormat::RGB_FLT,
+        lcms2::Intent::Perceptual,
+        lcms2::Flags::BLACKPOINT_COMPENSATION,
+    )
+    .unwrap();
+    // Every stored channel 100: each ink 155 / 255.
+    let ink = 100.0 * (1.0 - 100.0 / 255.0);
+    let mut want = [[0.0f32; 3]];
+    transform.transform_pixels(&[[ink; 4]], &mut want);
+    let layer = Layer {
+        colour_channels: 4,
+        ..Layer::grey(FULL, 100)
+    };
+    let layers = std::slice::from_ref(&layer);
+    let own = psd_file(layers, Some(&cmyk), None, RAW);
+    let bare = psd_file(layers, None, None, RAW);
+    let stated = SourceColour::Stated {
+        space: ColourSpaceRef::Icc(cmyk.clone()),
+    };
+    for (name, file, colour) in [
+        ("the file's profile", &own, SourceColour::Embedded),
+        ("the caller's", &bare, stated),
+    ] {
+        let read = graph_from_psd(file, &colour, &ColourSpaceRef::Srgb, None, Uid(1)).unwrap();
+        near(&rendered(read), [3, 3], f64::from(want[0][0]), name);
+    }
+    let refused = layered(&bare, None).err();
+    assert!(
+        matches!(&refused, Some(PixlError::InvalidRequest { field, .. }) if field == "colour"),
+        "{refused:?}"
+    );
+}
+
+/// A merged Lab file: L 100 with neutral a and b is white, L 0 black.
+#[test]
+fn a_lab_psd_is_read_against_its_white() {
+    for (l, want) in [(255u8, 1.0), (0, 0.0)] {
+        let planes = [vec![l; 400], vec![128; 400], vec![128; 400]];
+        let mut file = psd_file(&[], None, Some(&planes), RAW);
+        file[24..26].copy_from_slice(&9u16.to_be_bytes());
+        near(
+            &rendered(layered(&file, None).unwrap()),
+            [3, 3],
+            want,
+            "Lab",
+        );
+    }
+}
+
+/// Fill opacity thins the layer's own paint and leaves its effects: with no
+/// fill, a half black overlay alone darkens the grey under it by half.
+#[test]
+fn a_psd_fill_opacity_leaves_the_effects() {
+    let half_fill = Layer {
+        blocks: vec![(*b"iOpa", vec![128, 0, 0, 0])],
+        ..Layer::grey(FULL, 255)
+    };
+    let share = 128.0 / 255.0;
+    let want = light(100.0) + share * (1.0 - light(100.0));
+    near(&over_grey(vec![half_fill]), [3, 3], want, "fill alone");
+
+    let overlaid = Layer {
+        blocks: vec![
+            (*b"iOpa", vec![0; 4]),
+            effect(
+                "SoFi",
+                &[
+                    ("enab", yes()),
+                    ("Md  ", word("Nrml")),
+                    ("Opct", number(50.0)),
+                    ("Clr ", grey_colour(0.0)),
+                ],
+            ),
+        ],
+        ..Layer::grey(FULL, 255)
+    };
+    near(
+        &over_grey(vec![overlaid]),
+        [3, 3],
+        light(100.0) / 2.0,
+        "overlay",
+    );
+}
+
+/// A drop shadow lit from 90 degrees (above) falls `distance` pixels down.
+#[test]
+fn a_psd_drop_shadow_falls_away_from_the_light() {
+    let shadowed = Layer {
+        blocks: vec![effect(
+            "DrSh",
+            &[
+                ("enab", yes()),
+                ("Md  ", word("Nrml")),
+                ("Opct", number(100.0)),
+                ("Clr ", grey_colour(0.0)),
+                ("lagl", number(90.0)),
+                ("Dstn", number(6.0)),
+                ("blur", number(0.0)),
+            ],
+        )],
+        ..Layer::grey([4, 4, 10, 10], 255)
+    };
+    let i = over_grey(vec![shadowed]);
+    for (at, want) in [([7, 13], 0.0), ([7, 2], light(100.0)), ([7, 7], 1.0)] {
+        near(&i, at, want, "shadow");
+    }
+}
+
+/// A vector mask over the left half, and a raster mask thinned to its density:
+/// where the mask is 0 the layer still shows `1 − density`.
+#[test]
+fn a_psd_masks_by_path_and_by_density() {
+    let pathed = Layer {
+        blocks: vec![vector_mask([0.0, 0.5], [0.0, 1.0])],
+        ..Layer::grey(FULL, 255)
+    };
+    let i = over_grey(vec![pathed]);
+    near(&i, [3, 3], 1.0, "inside the path");
+    near(&i, [15, 3], light(100.0), "outside the path");
+
+    let thinned = Layer {
+        mask: Some(([0, 0, 20, 10], 255, 0)),
+        density: Some(128),
+        ..Layer::grey(FULL, 255)
+    };
+    let i = over_grey(vec![thinned]);
+    let share = 1.0 - 128.0 / 255.0;
+    near(&i, [3, 3], 1.0, "inside the mask");
+    near(
+        &i,
+        [15, 3],
+        light(100.0) + share * (1.0 - light(100.0)),
+        "outside the mask",
+    );
+}
+
+/// Blend If by this layer's values and by those below, on the composite grey.
+#[test]
+fn a_psd_blend_if_hides_by_value() {
+    let halves = |left: u8, right: u8| Layer {
+        pixels: Some(
+            (0..400)
+                .map(|i| {
+                    let v = if i % 20 < 10 { left } else { right };
+                    [v, v, v, 255]
+                })
+                .collect(),
+        ),
+        ..Layer::grey(FULL, 0)
+    };
+    // This layer: nothing darker than 100.
+    let this = Layer {
+        ranges: vec![100, 100, 255, 255, 0, 0, 255, 255],
+        ..halves(50, 200)
+    };
+    let i = over_grey(vec![this]);
+    near(&i, [3, 3], light(100.0), "the dark half is hidden");
+    near(&i, [15, 3], light(200.0), "the light half shows");
+    // Underlying: nothing where what is below is lighter than 100.
+    let under = Layer {
+        ranges: vec![0, 0, 255, 255, 0, 0, 100, 100],
+        ..Layer::grey(FULL, 255)
+    };
+    let i = over_grey(vec![halves(50, 200), under]);
+    near(&i, [3, 3], 1.0, "over the dark half");
+    near(&i, [15, 3], light(200.0), "over the light half");
+}
+
+/// A fill layer has no pixels: a solid colour, and a gradient whose light runs
+/// from black to white across the canvas.
+#[test]
+fn a_psd_fill_layer_is_its_settings() {
+    let solid = Layer {
+        blocks: vec![fill_block(b"SoCo", &[("Clr ", grey_colour(200.0))])],
+        ..Layer::grey([0; 4], 0)
+    };
+    near(&over_grey(vec![solid]), [3, 3], light(200.0), "solid");
+
+    let stop = |v: f64, at: f64| object("Clrt", &[("Clr ", grey_colour(v)), ("Lctn", number(at))]);
+    let stops = [
+        &b"VlLs"[..],
+        &2u32.to_be_bytes(),
+        &stop(0.0, 0.0),
+        &stop(255.0, 4096.0),
+    ]
+    .concat();
+    let gradient = Layer {
+        blocks: vec![fill_block(
+            b"GdFl",
+            &[
+                ("Grad", object("Grdn", &[("Clrs", stops)])),
+                ("Type", word("Lnr ")),
+                ("Angl", number(0.0)),
+            ],
+        )],
+        ..Layer::grey([0; 4], 0)
+    };
+    let i = over_grey(vec![gradient]);
+    for x in [3, 15] {
+        near(&i, [x, 3], (x as f64 + 0.5) / 20.0, "gradient");
+    }
+}
+
+/// A knockout layer with no fill cuts its shape out to transparency.
+#[test]
+fn a_psd_knockout_cuts_to_transparency() {
+    let hole = Layer {
+        blocks: vec![(*b"knko", vec![1, 0, 0, 0]), (*b"iOpa", vec![0; 4])],
+        ..Layer::grey([0, 0, 20, 10], 255)
+    };
+    let i = over_grey(vec![hole]);
+    assert_eq!((alpha(&i, 3, 3), alpha(&i, 15, 3)), (0.0, 1.0));
 }

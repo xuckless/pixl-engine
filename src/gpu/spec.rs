@@ -1500,7 +1500,7 @@ pub(crate) static FRAME_INGEST: OpSpec = OpSpec {
 };
 
 /// A decoder's bytes (`frame::Unpacking`) into linear PixlRGB: codes, range,
-/// chroma, matrix and alpha as `MemoryFrame::read` does them, then the move
+/// chroma, matrix, fields and alpha as `MemoryFrame::read` does them, then the move
 /// the ingest makes. `FrameSourceRead`.
 pub(crate) static FRAME_UNPACK: OpSpec = OpSpec {
     name: "frame_unpack",
@@ -1510,7 +1510,9 @@ pub(crate) static FRAME_UNPACK: OpSpec = OpSpec {
         field("kind", FieldKind::U32),
         field("shift", FieldKind::U32),
         field("mask", FieldKind::U32),
-        field("v210", FieldKind::U32),
+        field("packed", FieldKind::U32),
+        field("height", FieldKind::U32),
+        field("field", FieldKind::U32),
         field("channels", FieldKind::U32),
         field("alpha_mode", FieldKind::U32),
         field("planes", FieldKind::Array(16)),
@@ -1540,7 +1542,7 @@ pub(crate) static FRAME_PACK: OpSpec = OpSpec {
         field("kind", FieldKind::U32),
         field("shift", FieldKind::U32),
         field("size", FieldKind::U32),
-        field("v210", FieldKind::U32),
+        field("packed", FieldKind::U32),
         field("alpha_mode", FieldKind::U32),
         field("planes", FieldKind::Array(16)),
         field("yuv", FieldKind::U32),

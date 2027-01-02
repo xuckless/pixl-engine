@@ -86,13 +86,23 @@
 //!   canvas-frame eye `(w/2 + position.x, h/2 + position.y,
 //!   position.z − focal_px)` with a perspective projection matching
 //!   `focal_px`; layer `depth` places the layer along z. Without a camera
-//!   the comp is orthographic and a flat layer does not move.
+//!   the comp is orthographic and a flat layer does not move. It may turn,
+//!   have a lens, move over time ([`CameraAnimation`]) and be switched for
+//!   another at stated times ([`CameraCut`]).
+//! - **Space** ([`LayerSpace`]): depth, tilt and 4×4 over time, and the
+//!   surface the scene's lights and shadows meet. Lights, meshes and
+//!   extrusions are layers too ([`CompKind`]); they and the surface need
+//!   `DepthSorted`, which draws the comp as one scene.
 
 use std::collections::{HashMap, HashSet};
 
-use crate::document::{DocumentLayer, finite};
+use crate::document::{DocumentLayer, TextFont, VectorPath, finite};
 use crate::error::PixlError;
-use crate::video::Param;
+use crate::graph::nodes::scene::scene_extrude::SceneExtrude;
+use crate::graph::nodes::scene::scene_mesh::SceneMesh;
+use crate::graph::nodes::scene::scene_shadow::ShadowRole;
+use crate::graph::value::{DepthOfField, SceneLight, Shading};
+use crate::video::{Lerp, Param, Time, Track};
 
 /// A composition: a canvas and its layers, bottom first (painting order,
 /// as a [`Document`]'s).
@@ -163,6 +173,40 @@ pub struct CompLayer {
     /// `false` paints nothing (the wrapped layer's `enabled` still
     /// applies); the layer still transforms its children.
     pub enabled: bool,
+    /// What the layer states of itself in three dimensions; `None` for a
+    /// layer that states nothing.
+    pub space: Option<LayerSpace>,
+}
+
+/// A layer in three dimensions. Every field is optional on its own: `None`
+/// leaves the layer as it is without it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LayerSpace {
+    /// The depth over time, in canvas pixels into the screen, in place of
+    /// [`CompLayer::depth`]; read where that is (with a camera, or by
+    /// `DepthSorted`).
+    pub depth: Option<Param<f32>>,
+    /// `[x, y]` degrees about the canvas X and Y axes through the anchor
+    /// (with the rotation, `Rz · Ry · Rx`).
+    pub tilt_degrees: Option<Param<[f32; 2]>>,
+    /// The 4×4 over time (column-major, element by element between keys), in
+    /// place of [`CompLayer::transform4`] and refused as it is past affine.
+    pub transform4: Option<Track<[f32; 16]>>,
+    /// Whether the scene's lights act on a flat layer, and its material;
+    /// `None` is `Unlit`. Needs `DepthSorted`. A mesh and an extrusion state
+    /// theirs in their kind.
+    pub shading: Option<Shading>,
+    /// What the layer throws on the shadow maps and whether shadows fall on
+    /// it (`CompOptions::shadows` states the maps). Needs `DepthSorted`.
+    pub shadow: Option<ShadowRole>,
+}
+
+impl Lerp for [f32; 16] {
+    fn lerp(a: [f32; 16], b: [f32; 16], u: f32) -> [f32; 16] {
+        std::array::from_fn(|k| f32::lerp(a[k], b[k], u))
+    }
 }
 
 /// What a [`CompLayer`] is: a document layer to paint, a parenting-only
@@ -179,6 +223,52 @@ pub enum CompKind {
     /// The named comp in the library, lowered as a `Subgraph` (linear
     /// PixlRGB `f32`) and composited as an image layer.
     CompRef(String),
+    /// A light of the scene at the layer's pose, shining into the screen
+    /// (a point or spot light at the pose's origin). Needs `DepthSorted`.
+    Light(SceneLight),
+    /// A mesh (`Resources::meshes[key]`, or a built-in shape) at the layer's
+    /// pose, standing upright: its +Y is up the canvas, its units canvas
+    /// pixels. Needs `DepthSorted`.
+    Mesh(SceneMesh),
+    /// A path or text made solid: its front at the layer's pose, `depth`
+    /// into the screen. Needs `DepthSorted`.
+    Extrude {
+        /// What is filled and made deep, in layer pixels.
+        outline: Outline,
+        /// The solid: depth, bevel, sides, material and flatness.
+        solid: SceneExtrude,
+    },
+}
+
+impl CompKind {
+    /// Whether the layer is a thing of the scene itself and no flat picture.
+    pub(crate) fn in_space(&self) -> bool {
+        match self {
+            CompKind::Light(_) | CompKind::Mesh(_) | CompKind::Extrude { .. } => true,
+            CompKind::Document(_) | CompKind::Null | CompKind::CompRef(_) => false,
+        }
+    }
+}
+
+/// What a [`CompKind::Extrude`] fills.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum Outline {
+    /// A vector path, filled by its rule.
+    Path(VectorPath),
+    /// Text, laid out as a document's unframed text layer: lines at `'\n'`,
+    /// 1.25 × `size_px` tall.
+    Text {
+        /// The text.
+        text: String,
+        /// The top-left of the first line.
+        at: [f32; 2],
+        /// The font size in pixels.
+        size_px: f32,
+        /// The font.
+        font: TextFont,
+    },
 }
 
 /// Animated overrides of a layer's opacity and transform. `Some` states
@@ -312,7 +402,7 @@ impl CompLibrary {
 /// A 2.5D camera: `focal_px > 0` in pixels, `position` in the canvas frame
 /// (`x`, `y` on the canvas, `z` depth from the canvas plane). See the
 /// module docs for the graph `Camera` node it lowers to.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Camera {
@@ -322,6 +412,110 @@ pub struct Camera {
     /// `[x, y, z]` movement of the eye from in front of the canvas's centre, in
     /// pixels (x right, y down, z into the screen).
     pub position: [f32; 3],
+    /// `[x, y, z]` degrees the camera turns about the canvas axes through its
+    /// eye (`Rz · Ry · Rx`); `None` looks straight into the screen.
+    pub rotation_degrees: Option<[f32; 3]>,
+    /// The scene camera's lens, its diameter and focus distance in canvas
+    /// pixels; `None` is a pinhole. A thin lens needs `DepthSorted`.
+    pub depth_of_field: Option<DepthOfField>,
+    /// What moves over time; `None` for a camera that stands.
+    pub animation: Option<CameraAnimation>,
+}
+
+/// A camera's numbers over time. Each track stated takes the place of the
+/// camera's constant.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct CameraAnimation {
+    /// The focal length, every key above 0.
+    pub focal_px: Option<Track<f32>>,
+    /// The eye's movement.
+    pub position: Option<Track<[f32; 3]>>,
+    /// The turn.
+    pub rotation_degrees: Option<Track<[f32; 3]>>,
+    /// The lens's diameter, every key above 0; needs a thin lens.
+    pub aperture_diameter: Option<Track<f32>>,
+    /// The depth that stays sharp, every key above 0; needs a thin lens.
+    pub focus_distance: Option<Track<f32>>,
+}
+
+/// A change of camera: from `at` on, the comp is seen through `camera`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct CameraCut {
+    /// The comp time of the change; strictly later than the cut before.
+    pub at: Time,
+    /// The camera from then on.
+    pub camera: Camera,
+}
+
+impl Camera {
+    /// Refuse the numbers that the `Camera` node cannot check before they are
+    /// written into a curve, by field under `field`.
+    pub(crate) fn check(&self, field: &str) -> Result<(), PixlError> {
+        let positive = |f: String, v: f64| match v.is_finite() && v > 0.0 {
+            true => Ok(()),
+            false => Err(invalid(&f, "must be finite and above 0".into())),
+        };
+        positive(format!("{field}.focal_px"), f64::from(self.focal_px))?;
+        for (name, v) in [
+            ("position", Some(self.position)),
+            ("rotation_degrees", self.rotation_degrees),
+        ] {
+            for (k, x) in v.into_iter().flatten().enumerate() {
+                finite(format_args!("{field}.{name}[{k}]"), x)?;
+            }
+        }
+        let thin = match self.depth_of_field {
+            Some(DepthOfField::ThinLens {
+                aperture_diameter,
+                focus_distance,
+                ..
+            }) => {
+                let f = format!("{field}.depth_of_field");
+                positive(format!("{f}.aperture_diameter"), aperture_diameter)?;
+                positive(format!("{f}.focus_distance"), focus_distance)?;
+                true
+            }
+            Some(DepthOfField::Off) | None => false,
+        };
+        let Some(a) = &self.animation else {
+            return Ok(());
+        };
+        let f = format!("{field}.animation");
+        for (name, track, of_lens) in [
+            ("focal_px", &a.focal_px, false),
+            ("aperture_diameter", &a.aperture_diameter, true),
+            ("focus_distance", &a.focus_distance, true),
+        ] {
+            let Some(track) = track else { continue };
+            if of_lens && !thin {
+                return Err(invalid(
+                    &format!("{f}.{name}"),
+                    "moves a lens the camera does not have; state depth_of_field".into(),
+                ));
+            }
+            track_times(track, &format!("{f}.{name}"))?;
+            for (i, k) in track.keys.iter().enumerate() {
+                positive(format!("{f}.{name}.keys[{i}].value"), f64::from(k.value))?;
+            }
+        }
+        for (name, track) in [
+            ("position", &a.position),
+            ("rotation_degrees", &a.rotation_degrees),
+        ] {
+            let Some(track) = track else { continue };
+            track_times(track, &format!("{f}.{name}"))?;
+            for (i, k) in track.keys.iter().enumerate() {
+                for x in k.value {
+                    finite(format_args!("{f}.{name}.keys[{i}].value"), x)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 // ── Validation ─────────────────────────────────────────────────────────────
@@ -436,6 +630,18 @@ fn validate_comp<'a>(
             }
         }
         validate_anim(&l.animation, &format!("{f}.animation"))?;
+        validate_space(comp, l, &f)?;
+        if let Some(m) = &l.matte
+            && comp
+                .layers
+                .iter()
+                .any(|o| o.name == m.source && o.kind.in_space())
+        {
+            return Err(invalid(
+                &format!("{f}.matte.source"),
+                "a light, mesh or extrusion has no picture to be a matte".into(),
+            ));
+        }
         if let Some(s) = l.motion_blur {
             if !s.span_secs.is_finite() || s.span_secs < 0.0 {
                 return Err(invalid(
@@ -454,34 +660,127 @@ fn validate_comp<'a>(
     topo_order(comp)
 }
 
-pub(crate) fn validate_anim(a: &AnimLayer, field: &str) -> Result<(), PixlError> {
-    fn track_times<T>(tr: &crate::video::Track<T>, field: &str) -> Result<(), PixlError>
-    where
-        T: crate::video::Lerp,
-    {
-        if tr.keys.is_empty() {
+/// What a layer states in three dimensions, and what a thing of the scene
+/// itself does not take.
+fn validate_space(comp: &Comp, l: &CompLayer, f: &str) -> Result<(), PixlError> {
+    let sorted = |what: &str| match comp.ordering {
+        LayerOrdering::DepthSorted => Ok(()),
+        LayerOrdering::Painter => Err(invalid(
+            &format!("{f}.{what}"),
+            "only a scene has lights, shadows and solids: state ordering DepthSorted".into(),
+        )),
+    };
+    let space = l.space.as_ref();
+    if l.kind.in_space() {
+        sorted("kind")?;
+        let stated = [
+            ("matte", l.matte.is_some()),
+            ("motion_blur", l.motion_blur.is_some()),
+            ("space.shading", space.is_some_and(|s| s.shading.is_some())),
+            (
+                "animation.opacity",
+                matches!(l.animation.opacity, Some(Param::Animated(_))),
+            ),
+            (
+                "expressions",
+                l.expressions
+                    .iter()
+                    .any(|b| b.target == ParamTarget::Opacity),
+            ),
+        ];
+        if let Some((what, _)) = stated.iter().find(|(_, is)| *is) {
             return Err(invalid(
-                field,
-                "an animated track needs at least one key — state Constant for a fixed value"
-                    .into(),
+                &format!("{f}.{what}"),
+                "a light, mesh or extrusion has no picture for it to act on".into(),
             ));
         }
-        for (i, k) in tr.keys.iter().enumerate() {
-            if k.at.timescale == 0 {
-                return Err(invalid(
-                    &format!("{field}.keys[{i}].at"),
-                    "timescale must be greater than 0".into(),
-                ));
+    }
+    let Some(s) = space else {
+        return Ok(());
+    };
+    if s.shading.is_some() {
+        sorted("space.shading")?;
+    }
+    if s.shadow.is_some() {
+        sorted("space.shadow")?;
+    }
+    if (l.transform4.is_some() || s.transform4.is_some())
+        && (s.depth.is_some() || s.tilt_degrees.is_some())
+    {
+        return Err(invalid(
+            &format!("{f}.space"),
+            "a transform4 states the whole pose: state depth and tilt in it".into(),
+        ));
+    }
+    let f = format!("{f}.space");
+    match &s.depth {
+        None => {}
+        Some(Param::Constant(v)) => finite(format_args!("{f}.depth"), *v)?,
+        Some(Param::Animated(t)) => {
+            track_times(t, &format!("{f}.depth"))?;
+            for (i, k) in t.keys.iter().enumerate() {
+                finite(format_args!("{f}.depth.keys[{i}].value"), k.value)?;
             }
-            if i > 0 && k.at <= tr.keys[i - 1].at {
+        }
+    }
+    let tilts: Vec<[f32; 2]> = match &s.tilt_degrees {
+        None => Vec::new(),
+        Some(Param::Constant(v)) => vec![*v],
+        Some(Param::Animated(t)) => {
+            track_times(t, &format!("{f}.tilt_degrees"))?;
+            t.keys.iter().map(|k| k.value).collect()
+        }
+    };
+    for v in tilts.into_iter().flatten() {
+        finite(format_args!("{f}.tilt_degrees"), v)?;
+    }
+    if let Some(t) = &s.transform4 {
+        track_times(t, &format!("{f}.transform4"))?;
+        for (i, k) in t.keys.iter().enumerate() {
+            let at = format!("{f}.transform4.keys[{i}].value");
+            for (j, v) in k.value.iter().enumerate() {
+                finite(format_args!("{at}[{j}]"), *v)?;
+            }
+            if [3, 7, 11].iter().any(|&j: &usize| k.value[j].abs() > 1e-6) {
                 return Err(invalid(
-                    &format!("{field}.keys[{i}].at"),
-                    "key times must be strictly increasing".into(),
+                    &at,
+                    "perspective terms (m[3], m[7], m[11]) must be 0".into(),
                 ));
             }
         }
-        Ok(())
     }
+    Ok(())
+}
+
+/// A track's keys: at least one, their times real and strictly increasing.
+fn track_times<T>(tr: &Track<T>, field: &str) -> Result<(), PixlError>
+where
+    T: Lerp,
+{
+    if tr.keys.is_empty() {
+        return Err(invalid(
+            field,
+            "an animated track needs at least one key — state Constant for a fixed value".into(),
+        ));
+    }
+    for (i, k) in tr.keys.iter().enumerate() {
+        if k.at.timescale == 0 {
+            return Err(invalid(
+                &format!("{field}.keys[{i}].at"),
+                "timescale must be greater than 0".into(),
+            ));
+        }
+        if i > 0 && k.at <= tr.keys[i - 1].at {
+            return Err(invalid(
+                &format!("{field}.keys[{i}].at"),
+                "key times must be strictly increasing".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_anim(a: &AnimLayer, field: &str) -> Result<(), PixlError> {
     if let Some(p) = &a.opacity {
         match p {
             Param::Constant(v) => {

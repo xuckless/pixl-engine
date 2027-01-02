@@ -171,6 +171,7 @@ pub use lens::{LensReport, lens_frame};
 pub use lottie::{LottieExportReport, LottieExportRequest, export_lottie};
 pub use par::{Pool, Threads};
 pub use raw::dcp::{DcpProfile, read_camera_profile};
+pub use request::LightLevel;
 pub use request::{ConvertRequest, SourceInfo, TranscodeReport};
 pub use suggest::suggest_encode;
 pub use svg_import::import_svg;
@@ -203,6 +204,9 @@ pub use ai::{
     ModelEncoding, ModelIdentity, ModelInput, ModelRan, ModelRef, ModelSpace, OnnxModel,
     SessionSpec, TensorElement, TensorLayout, TensorSpec,
 };
+pub use analyze::cull::{
+    FocusReport, LookAlikeReport, MotionBlurReport, MotionEstimate, MotionLength,
+};
 pub use analyze::scopes::{
     ChromaticityReport, ChromaticitySpec, ScopeReport, ScopeSpec, VectorscopeReport,
     VectorscopeSpec, WaveformPlanes, WaveformReport, WaveformSpec,
@@ -213,6 +217,7 @@ pub use analyze::{
 };
 pub use anim::{BezierCurve, BezierKey};
 pub use cancel::Cancel;
+pub use color::camera_log::{CameraLog, LogC3Ei};
 pub use color::grade::{
     AddColour, AdjustmentSmoothing, BandAdjust, Blend, BlendMode, Bloom, BloomSource, Cdl,
     ChannelMixer, ChromaGrain, ClampedSamples, ColourFamily, ColourGrade, Curve, CurvePoint,
@@ -238,8 +243,8 @@ pub use color::{
     HdrLimit, HdrWorking, Peak, RenderingIntent, SignalTransfer, ToneMapMode, ToneMapOperator,
 };
 pub use comp::{
-    AnimLayer, Camera, Comp, CompKind, CompLayer, CompLibrary, LayerOrdering, MatteMode, MatteRef,
-    ParamBinding, ParamTarget, Shutter,
+    AnimLayer, Camera, CameraAnimation, CameraCut, Comp, CompKind, CompLayer, CompLibrary,
+    LayerOrdering, LayerSpace, MatteMode, MatteRef, Outline, ParamBinding, ParamTarget, Shutter,
 };
 pub use design::{
     CanvasAlign, DanglingOverride, GraphBinding, HandleCoupling, ModeDef, NetCurve, NetSegment,
@@ -279,7 +284,7 @@ pub use mask_measure::{
 };
 pub use master_cache::MasterCacheInfo;
 pub use metadata::{CameraPlanes, Meta};
-pub use multi::AlignReport;
+pub use multi::{AlignReport, FrameShare, FrameUseReport};
 /// The audio runtime and FLAC, whose types `graph::audio` speaks.
 pub use pixl_audio;
 pub use print::{Ink, PlateStats, PreflightReport, PreflightVerdict};
@@ -328,7 +333,7 @@ pub use text::shape::{
 };
 pub use text::web_font::FontFormat;
 pub use text::{Flow, Glyph, GlyphStyle, GlyphTurn, GlyphsValue, Hyphen, Paragraph, Stage};
-pub use time::{FrameRate, Rational, Speed, SpeedKey, Time};
+pub use time::{FrameRate, Rational, Speed, SpeedKey, Time, read_timecode, timecode};
 pub use upright::{GuideLine, UprightMode, UprightReport};
 pub use vector_ops::{BoolOp, WidthProfile};
 pub use video::{

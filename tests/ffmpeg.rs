@@ -81,6 +81,7 @@ fn through(from: FrameLayout, bytes: Vec<u8>, to: FrameLayout, space: &Space) ->
             height: H,
             layout: from,
             planes: from.packed(W, H).0,
+            fields: FrameFields::Progressive,
             colour: PixelColour::Space {
                 space: space.colour.clone(),
             },

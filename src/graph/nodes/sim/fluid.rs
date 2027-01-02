@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::super::scene::scene_shadow::ShadowRole;
 use super::super::scene::shade::{V3, direction, point};
 use super::super::scene::validate_resampler;
 use super::forces::{add, cross};
@@ -468,6 +469,7 @@ impl Fluid {
                 world[12..15].copy_from_slice(&corner);
                 world[15] = 1.0;
                 SceneNode {
+                    shadow: ShadowRole::AS_MATERIAL,
                     world,
                     content: SceneContent::ImagePlane(ImagePlane {
                         image: Arc::new(ImageValue::new(

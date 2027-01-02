@@ -15,6 +15,15 @@ use crate::time::Rational;
 /// stops at 1000.
 pub(crate) const MAX_SIGMA: f32 = 1000.0;
 
+/// `exp(−j²/2σ²)` for `|j| ≤ max(⌈3σ⌉, 1)`, normalised; σ above 0.
+pub(crate) fn gaussian_kernel(sigma: f32) -> Vec<f64> {
+    let k = ((3.0 * f64::from(sigma)).ceil() as i64).max(1);
+    let s2 = 2.0 * f64::from(sigma) * f64::from(sigma);
+    let raw: Vec<f64> = (-k..=k).map(|j| (-((j * j) as f64) / s2).exp()).collect();
+    let total: f64 = raw.iter().sum();
+    raw.iter().map(|v| v / total).collect()
+}
+
 /// A separable Gaussian, σ = `sigma` canvas pixels, kernel
 /// `exp(−j²/2σ²)` for `|j| ≤ ⌈3σ⌉`, normalised, taps outside the plane's
 /// extent count as 0 (a layer style's blur). The silhouette → blur step of
@@ -83,10 +92,7 @@ impl Op for PlaneBlur {
         };
         let (w, h) = (p.rect.width as usize, p.rect.height as usize);
         let k = self.k() as i64;
-        let s2 = 2.0 * f64::from(self.sigma) * f64::from(self.sigma);
-        let raw: Vec<f64> = (-k..=k).map(|j| (-((j * j) as f64) / s2).exp()).collect();
-        let total: f64 = raw.iter().sum();
-        let kernel: Vec<f64> = raw.iter().map(|v| v / total).collect();
+        let kernel = gaussian_kernel(self.sigma);
         let src = &p.data;
         let cancel = cx.cancel;
         // The taps that land on a line of `len` samples, centred at `at`; the

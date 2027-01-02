@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use pixl_audio::dsp::{Band, Envelope, EnvelopeState, FilterKind, Wave};
 use pixl_audio::unit::{
-    Clip, ClipPitch, DelayTime, Lfo, Oscillator, Sampler, Shape, Synth, VoiceFilter, Zone, ZonePlay,
+    Clip, ClipPitch, DelayTime, FadeShape, Lfo, Oscillator, Sampler, Shape, Synth, VoiceFilter,
+    Zone, ZonePlay,
 };
 use pixl_audio::*;
 
@@ -70,10 +71,10 @@ fn play(r: &mut Runtime, events: &[Event], frames: usize) -> Vec<f32> {
     y
 }
 
-/// `signal`, a mono clip from frame 0, through `unit`: the left channel.
-fn through(signal: Vec<f32>, unit: Unit) -> Vec<f32> {
-    let frames = signal.len();
-    let clips = Unit::Clips {
+/// The sample "x", `frames` of it from frame 0, faded over `fade` frames at
+/// each end by `shape`.
+fn clips(frames: usize, fade: usize, shape: FadeShape) -> Unit {
+    Unit::Clips {
         clips: vec![Clip {
             sample: "x".into(),
             start: 0.0,
@@ -82,10 +83,17 @@ fn through(signal: Vec<f32>, unit: Unit) -> Vec<f32> {
             speed: Speed::Constant(1.0),
             pitch: ClipPitch::Follows,
             gain: 1.0,
-            fade_in: 0.0,
-            fade_out: 0.0,
+            fade_in: fade as f64 / f64::from(RATE),
+            fade_out: fade as f64 / f64::from(RATE),
+            fade_shape: shape,
         }],
-    };
+    }
+}
+
+/// `signal`, a mono clip from frame 0, through `unit`: the left channel.
+fn through(signal: Vec<f32>, unit: Unit) -> Vec<f32> {
+    let frames = signal.len();
+    let clips = clips(frames, 0, FadeShape::Linear);
     let samples = HashMap::from([("x".to_string(), pcm(signal))]);
     let y = play(&mut runtime(&chain(clips, unit), &samples), &[], frames);
     y.iter().step_by(2).copied().collect()
@@ -577,5 +585,45 @@ fn a_pattern_with_nothing_to_play_is_not_unrolled() {
     for (name, kind) in cases {
         let y = play(&mut runtime(&placed(kind), &Samples::new()), &[], 64);
         assert!(y.iter().all(|y| *y == 0.0), "{name}");
+    }
+}
+
+/// A clip's fades run as a line or as a quarter sine from each end, and a
+/// swap fades one program into the next by the same two shapes.
+#[test]
+fn fades_and_swaps_run_by_their_stated_shape() {
+    use std::f32::consts::FRAC_PI_2;
+    const FRAMES: usize = 640;
+    const FADE: usize = 160;
+    const SWAP: usize = 256;
+    let samples = HashMap::from([("x".to_string(), pcm(vec![1.0; FRAMES]))]);
+    type Shape = fn(f32) -> f32;
+    let shapes: [(FadeShape, Shape); 2] = [
+        (FadeShape::Linear, |u| u),
+        (FadeShape::EqualPower, |u| (u * FRAC_PI_2).sin()),
+    ];
+    for (shape, want) in shapes {
+        let p = chain(clips(FRAMES, FADE, shape), Unit::Gain { gain: 1.0 });
+        let y = play(&mut runtime(&p, &samples), &[], FRAMES);
+        for (i, frame) in y.as_chunks::<2>().0.iter().enumerate() {
+            // Each end's ramp is read at its frames' middles.
+            let up = ((i as f32 + 0.5) / FADE as f32).min(1.0);
+            let down = (((FRAMES - i) as f32 - 0.5) / FADE as f32).min(1.0);
+            let level = want(up) * want(down);
+            assert!((frame[0] - level).abs() < 1e-6, "{shape:?} frame {i}");
+        }
+
+        let at = |gain| chain(clips(FRAMES, 0, shape), Unit::Gain { gain });
+        let mut r = runtime(&at(1.0), &samples);
+        play(&mut r, &[], 64);
+        let next = Program::compile(&at(0.5), CONFIG, &samples, &mut |_| None, &|| false).unwrap();
+        assert!(r.swap(Box::new(next), SWAP as u32, shape).is_ok());
+        let y = play(&mut r, &[], SWAP);
+        for (i, frame) in y.as_chunks::<2>().0.iter().enumerate() {
+            let t = i as f32 / SWAP as f32;
+            let level = want(1.0 - t) * 1.0 + want(t) * 0.5;
+            // A line's two weights are 1 − t and t; a sine's, cosine and sine.
+            assert!((frame[0] - level).abs() < 1e-6, "{shape:?} swap frame {i}");
+        }
     }
 }

@@ -55,10 +55,11 @@ lands on pixel `(u, v)` exactly (the homography is the identity matrix, so
 | `SceneMesh` | transform?, joints (variadic), the material's textures → Scene | geometry (`Primitive(Plane \| Box \| Sphere \| Cylinder)` with its tessellation, or `Resource { key }` in `Resources::meshes`), morph (a weight per target), skin (`AsBound \| Posed { inverse_bind }`), material (`MaterialSpec`) | — | `value::Mesh` |
 | `SceneImagePlane` | image, transform → Scene | resampler, opacity, shading | — (the image comes whole) | a 2D layer in 3D |
 | `SceneEnvironment` | image, transform? → Scene | brightness, background (`Hidden \| Shown`) | — (the image comes whole) | — |
-| `SceneExtrude` | geometry, transform?, the material's textures → Scene | depth, bevel (`None`, `Round { radius, segments }`, `Chamfer { size }`), sides (`Flat`, `Smooth { max_degrees }`), material | — | extruded text and shapes |
+| `SceneExtrude` | geometry, transform?, the material's textures → Scene | depth, bevel (`None`, `Round { radius, segments }`, `Chamfer { size }`), sides (`Flat`, `Smooth { max_degrees }`), material, flatness (`None`, or pixels) | — | extruded text and shapes |
 | `SceneLight` | transform? → Scene | light (`SceneLight { colour, kind }`) | — | `value::Light` |
 | `SceneMerge` | scenes (variadic) → Scene | — | — (a wire with one input) | — |
 | `SceneTransform` | scene, transform → Scene | — | — (a wire at the identity) | a scene's parent |
+| `SceneShadow` | scene → Scene | shadow (`ShadowRole { casts: AsMaterial \| Nothing \| Where { cutoff }, receives }`), given to every node | — (a wire at `AsMaterial`, received) | — |
 | `SceneRender` | scene, camera → Image | antialiasing, shadows (`None`, `Maps { size, bias, softness }`), reflections (`None`, `Traced { samples, max_roughness, bias }`), exposure_stops, colour | extent = the camera's frame; exact | the comp camera's 2.5D parallax |
 | `SceneDepth` | scene, camera → Plane(Depth) | empty_depth | extent = the camera's frame; exact | — |
 
@@ -103,7 +104,11 @@ half the depth) by mitred insets of the boundary loops, so a bevel wider than
 a stroke of the outline folds (not detected). One connected part of a path is
 refused by `geometry` past 20 000 flattened edges, or past 40 000 pieces where
 its edges cross. Text: `TextShape →
-TextLayout → GlyphOutlines → SceneExtrude`. A glyph's later contours are
+TextLayout → GlyphOutlines → SceneExtrude`. A `flatness` states how far, in the path's
+pixels, a chord may lie from its curve (`n = ⌈√(3M / 4·flatness)⌉` chords of a
+cubic, `M` the larger second difference of its control points; at most 2^18 in a
+path, refused by `flatness`); `None` cuts the outline as a fill does, chords of
+about two pixels. A glyph's later contours are
 `PathOp::Join`, so its counters (the hole in an "o") stay open, in 2D and
 extruded alike.
 
@@ -275,7 +280,10 @@ many materials read it.
 **Shadows** (`shadow.rs`): `Shadows::Maps` draws the scene's depth from each
 light through the same rasteriser: one map over the whole scene for a
 directional light, one over a spot's cone (six past 60°), six for a point.
-`Opaque` and `Mask` surfaces block; `Blend` ones do not. A surface is lifted
+`Opaque` and `Mask` surfaces block; `Blend` ones do not (`SceneShadow` states
+otherwise for a scene's nodes: nothing, or wherever alpha is at least a cutoff,
+and whether the lights' shadows fall on them; a shadow map draws such a node
+with a copy of its material in that alpha mode). A surface is lifted
 along its normal by the stated bias and a texel before it is asked. All of a
 render's maps are held to `limits.max_pixels` together, refused by
 `shadows.Maps.size` before one is drawn. **GPU**:
@@ -322,6 +330,40 @@ The comp camera lowers to a `Camera`: perspective, vertical field of view
 `2·atan(h / (2·focal_px))`, near `focal_px / 1000`, no far plane, its eye at
 the canvas-frame point `(w/2 + x, h/2 + y, z − focal_px)` (`position =
 (x, y, z)`), so the canvas plane is seen at magnification 1.
+
+**Moving, turning, focusing, switching.** `rotation_degrees` turns the camera
+about the canvas axes through its eye (`Rz · Ry · Rx`). `depth_of_field` is the
+`Camera` node's, lengths in canvas pixels; a thin lens needs `DepthSorted`, and
+a layer drawn by itself (a matte, mask, blend or shutter) refuses it as
+`SceneDeep` does. `animation` moves the focal length, position, rotation,
+aperture and focus by tracks. `CompOptions::cuts` (`{ at, camera }`, at most
+15, times increasing) switch cameras: a node's number that differs is the
+expression `time < t₁ ? … : …` over each camera's own. Every camera has a lens
+of the same samples, or none does (a lens cannot be switched as a number).
+
+**A layer in space** (`CompLayer::space`, each field optional). `depth` and
+`tilt_degrees` (about canvas X and Y) over time, and `transform4` as keys,
+element by element (affine in every key; it states the whole pose, so not with
+depth or tilt). `shading` is the plane's `Shading`: `MetallicRoughness` takes
+the scene's light. `shadow` is its `ShadowRole`; a plane is `Blend`, so it
+casts only where `casts` is `Where { cutoff }`.
+
+**Things of the scene as layers** (`CompKind`): `Light` (the scene's
+`SceneLight`, shining into the screen at the identity pose), `Mesh` (the
+`SceneMesh` payload: a built-in shape or `Resources::meshes[key]`, its +Y up
+the canvas, its units canvas pixels, its textures `Untextured` since a comp
+wires none) and `Extrude { outline: Path | Text, solid }` (the `SceneExtrude`
+payload; the front face where the 2D path would be). Each is posed as a layer
+is (parents, animation, expressions, `space`); its world pose is `C · pose · C`.
+Opacity, matte, motion blur and `space.shading` are refused on them, as is one
+as a matte source.
+
+**Shadows** are cast where `CompOptions::shadows` states the maps. Lights,
+solids, `shading`, `shadow` and a lens need `DepthSorted` and are refused by
+field under `Painter`. Where a layer has a matte, mask, blend or shutter, each
+plane and solid is drawn by itself under all the lights, so `shadows` is
+refused. Layers that cut through one another are drawn intersecting under
+`DepthSorted`. Lottie export refuses `space` and the three new kinds.
 
 ## glTF 2.0 import (`src/graph/lower/gltf.rs`)
 

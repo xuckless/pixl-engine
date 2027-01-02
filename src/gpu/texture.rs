@@ -349,6 +349,7 @@ mod import {
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -366,7 +367,19 @@ mod import {
             usage: TextureUses::COPY_DST | HANDED_OVER,
             memory_flags: wgpu::hal::MemoryFlags::empty(),
             view_formats: Vec::new(),
+            texture_binding_view_dimension: None,
         }
+    }
+
+    /// A caller's texture holds what the caller drew: wgpu is not to clear it
+    /// before its first use.
+    const FILLED: bool = true;
+
+    /// Whether the driver has `extension`: wgpu turns on what it has of those an
+    /// import takes.
+    #[cfg(any(target_os = "linux", windows))]
+    fn imports(device: &wgpu::hal::vulkan::Device, extension: &std::ffi::CStr) -> bool {
+        device.enabled_device_extensions().contains(&extension)
     }
 
     impl GpuTexture {
@@ -524,10 +537,12 @@ mod import {
                 // SAFETY: made on this session's device, as `desc` says; Metal
                 // has no layouts for the state to disagree with.
                 let texture = unsafe {
-                    session
-                        .dev
-                        .wgpu()
-                        .create_texture_from_hal::<Metal>(held, &desc, HANDED_OVER)
+                    session.dev.wgpu().create_texture_from_hal::<Metal>(
+                        held,
+                        &desc,
+                        HANDED_OVER,
+                        FILLED,
+                    )
                 };
                 Ok(GpuTexture {
                     session,
@@ -576,10 +591,6 @@ mod import {
                 spec: GpuTextureSpec,
             ) -> Result<GpuTexture, PixlError> {
                 let desc = describe(spec)?;
-                let feature = wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF;
-                if !session.dev.wgpu().features().contains(feature) {
-                    return Err(refused("this driver does not import DMA-BUFs"));
-                }
                 // SAFETY: the device is only used to import, and the rest is
                 // the caller's promise.
                 let held = unsafe {
@@ -588,6 +599,9 @@ mod import {
                         .wgpu()
                         .as_hal::<Vulkan>()
                         .ok_or_else(|| refused("a DMA-BUF needs a Vulkan session"))?;
+                    if !imports(&device, c"VK_EXT_external_memory_dma_buf") {
+                        return Err(refused("this driver does not import DMA-BUFs"));
+                    }
                     device.texture_from_dmabuf_fd(
                         buffer.fd,
                         &describe_raw(&desc),
@@ -600,10 +614,12 @@ mod import {
                 // SAFETY: made on this session's device, as `desc` says, in the
                 // layout the caller promises.
                 let texture = unsafe {
-                    session
-                        .dev
-                        .wgpu()
-                        .create_texture_from_hal::<Vulkan>(held, &desc, HANDED_OVER)
+                    session.dev.wgpu().create_texture_from_hal::<Vulkan>(
+                        held,
+                        &desc,
+                        HANDED_OVER,
+                        FILLED,
+                    )
                 };
                 Ok(GpuTexture {
                     session,
@@ -641,10 +657,6 @@ mod import {
                 spec: GpuTextureSpec,
             ) -> Result<GpuTexture, PixlError> {
                 let desc = describe(spec)?;
-                let feature = wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32;
-                if !session.dev.wgpu().features().contains(feature) {
-                    return Err(refused("this driver does not import shared textures"));
-                }
                 // SAFETY: the device is only used to import, and the rest is
                 // the caller's promise.
                 let held = unsafe {
@@ -653,6 +665,9 @@ mod import {
                         .wgpu()
                         .as_hal::<Vulkan>()
                         .ok_or_else(|| refused("a shared texture needs a Vulkan session"))?;
+                    if !imports(&device, c"VK_KHR_external_memory_win32") {
+                        return Err(refused("this driver does not import shared textures"));
+                    }
                     device.texture_from_d3d11_shared_handle(
                         windows::Win32::Foundation::HANDLE(handle.as_ptr()),
                         &describe_raw(&desc),
@@ -662,10 +677,12 @@ mod import {
                 // SAFETY: made on this session's device, as `desc` says, in the
                 // layout Vulkan gives an imported D3D11 texture.
                 let texture = unsafe {
-                    session
-                        .dev
-                        .wgpu()
-                        .create_texture_from_hal::<Vulkan>(held, &desc, HANDED_OVER)
+                    session.dev.wgpu().create_texture_from_hal::<Vulkan>(
+                        held,
+                        &desc,
+                        HANDED_OVER,
+                        FILLED,
+                    )
                 };
                 Ok(GpuTexture {
                     session,

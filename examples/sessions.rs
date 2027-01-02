@@ -73,7 +73,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pixl_engine::frame::{
-    FrameChroma, FrameLayout, FrameSample, FrameSiting, MemoryFrame, RgbOrder, YuvMatrix, YuvPlanes,
+    FrameChroma, FrameFields, FrameLayout, FrameSample, FrameSiting, MemoryFrame, RgbOrder,
+    YuvMatrix, YuvPlanes,
 };
 use pixl_engine::graph::live::{LiveBrush, LiveDevice, LiveStroke};
 use pixl_engine::graph::lower::comp::graph_from_comp;
@@ -1305,6 +1306,7 @@ fn decoded(sample: FrameSample) -> Decoded {
             height,
             layout,
             planes,
+            fields: FrameFields::Progressive,
             colour: PixelColour::Space {
                 space: ColourSpaceRef::Rec709,
             },
@@ -1609,7 +1611,11 @@ fn play(player: Player, edits: bool, patch: impl Fn(usize) -> Vec<UnitRow>) -> R
             && let Some(program) = next.next()
         {
             runtime
-                .swap(program, FADE)
+                .swap(
+                    program,
+                    FADE,
+                    pixl_engine::pixl_audio::unit::FadeShape::Linear,
+                )
                 .map_err(|e| PixlError::invalid("swap", format!("{:?}", e.why)))?;
         }
         runtime.process(&[], 0, &events(i), &mut out);
@@ -2030,7 +2036,7 @@ fn tone(seconds: usize, hz: f32) -> Arc<Pcm> {
 fn clip_of(sample: &str, seconds: usize, speed: f64, pitch: &str, gain: f32) -> Json {
     json!({"Clips": {"clips": [{"sample": sample, "start": 0.0, "duration": seconds,
         "offset": 0.0, "speed": {"Constant": speed}, "pitch": pitch, "gain": gain,
-        "fade_in": 0.0, "fade_out": 0.0}]}})
+        "fade_in": 0.0, "fade_out": 0.0, "fade_shape": "Linear"}]}})
 }
 
 fn three_bands() -> Json {

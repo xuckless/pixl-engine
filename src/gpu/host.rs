@@ -102,11 +102,30 @@ impl GpuSession {
     }
 }
 
+/// What wgpu enables where the driver has it and a session does without: it
+/// never presents, a texture is imported only where the host enabled what that
+/// takes, and no memory budget is asked for.
+#[cfg(all(
+    feature = "gpu",
+    any(target_os = "linux", target_os = "android", windows)
+))]
+const SPARE: [&CStr; 9] = [
+    ash::khr::swapchain_mutable_format::NAME,
+    ash::khr::incremental_present::NAME,
+    ash::google::display_timing::NAME,
+    ash::khr::external_memory_fd::NAME,
+    ash::ext::external_memory_dma_buf::NAME,
+    ash::ext::image_drm_format_modifier::NAME,
+    ash::khr::external_memory_win32::NAME,
+    ash::khr::external_semaphore_win32::NAME,
+    ash::ext::memory_budget::NAME,
+];
+
 /// The session on a `wgpu` adapter wrapped round the host's native device,
 /// `open` being that device and queue.
 ///
 /// # Safety
-/// `open` was made from `adapter`'s device, with `features` and the adapter's
+/// `open` was made from `adapter`'s device, with no feature and the adapter's
 /// limits.
 #[cfg(all(
     feature = "gpu",
@@ -121,14 +140,12 @@ unsafe fn wrapped<A: wgpu::hal::Api>(
     (backend, started): (super::GpuBackend, std::time::Instant),
     adapter: &wgpu::Adapter,
     open: wgpu::hal::OpenDevice<A>,
-    features: wgpu::Features,
 ) -> Result<Arc<GpuSession>, PixlError> {
     let info = adapter.get_info();
     let limits = adapter.limits();
     enough(&limits)?;
     let descriptor = wgpu::DeviceDescriptor {
         label: Some("pixl on the host's device"),
-        required_features: features,
         required_limits: limits.clone(),
         ..Default::default()
     };
@@ -194,14 +211,13 @@ impl GpuSession {
                     .is_some_and(|h| std::ptr::from_ref(h.raw_device()).cast::<c_void>() == own)
             })
             .ok_or_else(|| PixlError::invalid("device", "is none of this machine's"))?;
-        let features = wgpu::Features::empty();
         // SAFETY: the device and its queue, checked above; PIXL states the
-        // features and limits the adapter of that same device answers.
+        // limits the adapter of that same device answers.
         let open = unsafe {
             wgpu::hal::OpenDevice::<Metal> {
                 device: wgpu::hal::metal::Device::device_from_raw(
                     device,
-                    features,
+                    wgpu::Features::empty(),
                     &adapter.limits(),
                 ),
                 // No timestamp is taken, so the period is never read.
@@ -214,7 +230,6 @@ impl GpuSession {
                 (super::GpuBackend::Metal, started),
                 &adapter,
                 open,
-                features,
             )
         }
     }
@@ -315,21 +330,11 @@ impl GpuSession {
             ));
         }
         let has = |name: &&CStr| host.device_extensions.iter().any(|have| have == name);
-        // Importing a platform's texture, where the host enabled it.
-        let features = [
-            wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF,
-            wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32,
-        ]
-        .into_iter()
-        .filter(|&f| {
-            exposed.features.contains(f)
-                && exposed.adapter.required_device_extensions(f).iter().all(has)
-        })
-        .fold(wgpu::Features::empty(), |all, f| all | f);
-        let required = exposed.adapter.required_device_extensions(features);
-        let missing: Vec<String> = required
+        // All wgpu would enable where the driver has it.
+        let known = exposed.adapter.required_device_extensions(wgpu::Features::empty());
+        let missing: Vec<String> = known
             .iter()
-            .filter(|name| !has(name))
+            .filter(|name| !has(name) && !SPARE.contains(name))
             .map(|name| name.to_string_lossy().into_owned())
             .collect();
         if !missing.is_empty() {
@@ -338,10 +343,7 @@ impl GpuSession {
                 format!("the device needs {}", missing.join(", ")),
             ));
         }
-        // Every extension the host enabled that wgpu keys on.
-        let mut enabled = exposed.adapter.required_device_extensions(exposed.features);
-        enabled.retain(has);
-        enabled.extend(required);
+        let enabled: Vec<&'static CStr> = known.into_iter().filter(has).collect();
         // SAFETY: the caller's promise: a live device of `physical`.
         let device = unsafe {
             ash::Device::load(
@@ -357,7 +359,7 @@ impl GpuSession {
                 device,
                 Some(Box::new(|| ())),
                 &enabled,
-                features,
+                wgpu::Features::empty(),
                 &exposed.capabilities.limits,
                 &Default::default(),
                 host.queue_family,
@@ -382,7 +384,6 @@ impl GpuSession {
                 (super::GpuBackend::Vulkan, started),
                 &adapter,
                 open,
-                features,
             )
         }
     }

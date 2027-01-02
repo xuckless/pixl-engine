@@ -6,6 +6,7 @@
 //! colorfit cameras <data dir> <colordata.cpp> <out.json>
 //! colorfit database <data dir> <out.json>
 //! colorfit pixlrgb <data dir> <out.json>
+//! colorfit accuracy <database.json> <doc.md>
 //! ```
 //!
 //! - `lights` writes the eight lights the harness measures under, as
@@ -35,6 +36,9 @@
 //!   luminance weights and one 8- and 16-bit code step on the 2.2 curve.
 //!   A chart page can be built from
 //!   it.
+//! - `accuracy` writes a database's per-camera ΔE2000 tables into the doc
+//!   that holds its two table marks
+//!   (`docs/engine/camera-colour-accuracy.md`).
 //!
 //! `<data dir>` is `tests/colour` after `sh tests/colour/fetch.sh`;
 //! `<colordata.cpp>` is `libraw-src/LibRaw/src/tables/colordata.cpp`.
@@ -60,10 +64,12 @@ fn main() -> ExitCode {
         ["cameras", data, table, out] => cameras(Path::new(data), Path::new(table), Path::new(out)),
         ["database", data, dir] => database(Path::new(data), Path::new(dir)),
         ["pixlrgb", data, out] => primaries(Path::new(data), Path::new(out)),
+        ["accuracy", database, doc] => accuracy(Path::new(database), Path::new(doc)),
         _ => Err("usage: colorfit lights <data dir> <out dir>\n       \
              colorfit cameras <data dir> <colordata.cpp> <out.json>\n       \
              colorfit database <data dir> <out dir>\n       \
-             colorfit pixlrgb <data dir> <out.json>"
+             colorfit pixlrgb <data dir> <out.json>\n       \
+             colorfit accuracy <database.json> <doc.md>"
             .to_string()),
     };
     match result {
@@ -270,6 +276,15 @@ fn database(data: &Path, dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let out = dir.join(format!("v{}.json", colorfit::database::VERSION));
     std::fs::write(&out, text).map_err(|e| format!("{}: {e}", out.display()))
+}
+
+fn accuracy(database: &Path, doc: &Path) -> Result<(), String> {
+    let read =
+        |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
+    let db = serde_json::from_str(&read(database)?)
+        .map_err(|e| format!("{}: {e}", database.display()))?;
+    let text = colorfit::database::with_accuracy(&read(doc)?, &db)?;
+    std::fs::write(doc, text).map_err(|e| format!("{}: {e}", doc.display()))
 }
 
 fn primaries(dir: &Path, out: &Path) -> Result<(), String> {

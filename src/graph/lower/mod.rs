@@ -7,6 +7,7 @@
 //! [`curve_from_bezier`], [`param_curve`]).
 
 pub mod comp;
+mod comp_camera;
 pub mod convert;
 pub mod document;
 pub mod eps;
@@ -14,7 +15,9 @@ pub mod gltf;
 pub mod layered_files;
 pub mod lottie;
 pub mod masks;
+pub mod master;
 pub mod pdf;
+mod psd_look;
 pub mod styles;
 pub mod timeline;
 

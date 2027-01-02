@@ -438,3 +438,109 @@ pub fn text(doc: &Value) -> Result<String, String> {
         .map(|t| t + "\n")
         .map_err(|e| e.to_string())
 }
+
+/// The marks the accuracy doc holds its tables between.
+const TABLE: (&str, &str) = ("<!-- table -->", "<!-- end table -->");
+
+/// `doc` with the per-camera accuracy tables of database `db` written between
+/// its two table marks, every figure read from the database. The bodies are
+/// in the database's order; a calibration a body does not carry is a dash.
+pub fn with_accuracy(doc: &str, db: &Value) -> Result<String, String> {
+    let list = |v: &Value, key: &str| -> Result<Vec<Value>, String> {
+        v[key]
+            .as_array()
+            .cloned()
+            .ok_or_else(|| format!("{key}: not a list"))
+    };
+    let word = |v: &Value, key: &str| -> Result<String, String> {
+        v[key]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("{key}: not text"))
+    };
+    let number = |v: &Value, key: &str, places: usize| -> Result<String, String> {
+        v[key]
+            .as_f64()
+            .map(|x| format!("{x:.places$}"))
+            .ok_or_else(|| format!("{key}: not a number"))
+    };
+    let mut table = String::from(
+        "| Camera | Matched by name | A mean | A p95 | D65 mean | D65 p95 | Third mean | Third p95 | LED-B5 PIXL | LED-B5 LibRaw |\n|---|---|--:|--:|--:|--:|--:|--:|--:|--:|\n",
+    );
+    for camera in list(db, "cameras")? {
+        let fits = list(&camera, "illuminants")?;
+        let mut cells = vec![
+            word(&camera, "camera")?,
+            if list(&camera, "names")?.is_empty() {
+                "no".to_string()
+            } else {
+                "yes".to_string()
+            },
+        ];
+        for light in ["A", "D65", "CoolWhiteFluorescent"] {
+            match fits.iter().find(|f| f["light"] == light) {
+                Some(f) => {
+                    cells.push(number(&f["fit"], "held_out_mean", 3)?);
+                    cells.push(number(&f["fit"], "held_out_p95", 3)?);
+                }
+                None => cells.extend(["-".to_string(), "-".to_string()]),
+            }
+        }
+        let led = &camera["led_b5"];
+        for key in ["pixl_mean", "today_mean"] {
+            cells.push(match led.is_null() {
+                true => "-".to_string(),
+                false => number(led, key, 2)?,
+            });
+        }
+        table += &format!("| {} |\n", cells.join(" | "));
+    }
+    table += "\n| Not held | First miss of the bar |\n|---|---|\n";
+    for body in list(db, "not_held")? {
+        table += &format!(
+            "| {} | {} |\n",
+            word(&body, "camera")?,
+            word(&body, "reason")?
+        );
+    }
+    let (head, rest) = doc
+        .split_once(TABLE.0)
+        .ok_or_else(|| format!("the doc has no {} mark", TABLE.0))?;
+    let (_, tail) = rest
+        .split_once(TABLE.1)
+        .ok_or_else(|| format!("the doc has no {} mark after it", TABLE.1))?;
+    Ok(format!("{head}{}\n\n{table}\n{}{tail}", TABLE.0, TABLE.1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_accuracy_tables_hold_the_databases_figures() {
+        let fit = |light: &str, mean: f64, p95: f64| json!({ "light": light, "fit": { "held_out_mean": mean, "held_out_p95": p95 } });
+        let db = json!({
+            "cameras": [
+                { "camera": "Aa 1", "names": [], "led_b5": null,
+                  "illuminants": [fit("A", 1.5, 3.25), fit("D65", 1.0, 2.0)] },
+                { "camera": "Bb 2", "names": [{}], "led_b5": { "pixl_mean": 1.4, "today_mean": 1.29 },
+                  "illuminants": [fit("A", 1.0, 2.0), fit("CoolWhiteFluorescent", 0.5, 0.75), fit("D65", 0.25, 1.0)] },
+            ],
+            "not_held": [{ "camera": "Cc 3", "reason": "A mean 2.69" }],
+        });
+        let doc = "before\n<!-- table -->\nold\n<!-- end table -->\nafter\n";
+        let got = with_accuracy(doc, &db).unwrap();
+        for row in [
+            "| Aa 1 | no | 1.500 | 3.250 | 1.000 | 2.000 | - | - | - | - |",
+            "| Bb 2 | yes | 1.000 | 2.000 | 0.250 | 1.000 | 0.500 | 0.750 | 1.40 | 1.29 |",
+            "| Cc 3 | A mean 2.69 |",
+        ] {
+            assert!(got.lines().any(|l| l == row), "{row}\n{got}");
+        }
+        assert!(got.starts_with("before\n<!-- table -->\n"));
+        assert!(got.ends_with("<!-- end table -->\nafter\n"));
+        assert!(!got.contains("old"));
+        assert_eq!(with_accuracy(&got, &db).unwrap(), got);
+        assert!(with_accuracy("no marks", &db).is_err());
+    }
+}

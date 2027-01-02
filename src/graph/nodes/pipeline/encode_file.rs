@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{FileSource, SourceColour, cut_to, image_in};
 use crate::color::apply::{SdrTarget, encode_sdr, icc_for};
+use crate::color::camera_log::CameraLog;
+use crate::color::log::{LogCurve, LogMove};
 use crate::color::master::WHITE_NITS;
 use crate::color::{
     ColourSpaceRef, GamutMap, HdrLimit, RenderingIntent, cms, dither, hdr, pixlrgb,
@@ -208,6 +210,14 @@ pub enum OutputSignal {
         /// The linear space written.
         space: LinearSpace,
     },
+    /// A camera's log curve in its primaries, for a frame whose receiver is
+    /// told so: light above white is kept as far as the curve reaches, and
+    /// an integer depth clips what lies outside `0..=1` of the encoded
+    /// value. `EncodeFile` refuses it by `signal`: no file says it.
+    Camera {
+        /// The curve written.
+        curve: CameraLog,
+    },
 }
 
 /// The space `sdr` names and whether it is a built-in one, for a picture in
@@ -338,6 +348,12 @@ pub(crate) fn way_out(
             }),
             (LinearSpace::DisplayP3, true) => return Err(grey_p3(field)),
         },
+        OutputSignal::Camera { curve } => Ok(WayOut {
+            parts: LogMove::new(LogCurve::camera(*curve), usize::from(channels), true)
+                .device_parts(),
+            compress: None,
+            hold: free,
+        }),
     })
 }
 
@@ -505,6 +521,13 @@ pub(crate) fn egress(
                 false => icc_for(space)?,
             });
             meta.cicp = space.cicp().filter(|_| !grey);
+            dither::quantise(&lin, depth, dither, threads.workers())
+        }
+        OutputSignal::Camera { curve } => {
+            let c = ch as usize;
+            LogMove::new(LogCurve::camera(*curve), c, true).apply(lin.to_mut(), threads.workers());
+            cx.checks
+                .pixels(&cx.field, None, &lin, c, None, size, threads)?;
             dither::quantise(&lin, depth, dither, threads.workers())
         }
     };
@@ -752,6 +775,7 @@ fn direct_egress(
             OutputSignal::Sdr(sdr) => sdr.space.resolve(source, "signal.space")?,
             OutputSignal::Linear { .. } if depth != Depth::F32 => return Ok(None),
             OutputSignal::Linear { space: linear } => (linear.space(), true),
+            OutputSignal::Camera { .. } => return Ok(None),
         };
         if cms::check_embedded(
             &resolved,
@@ -978,6 +1002,12 @@ impl Op for EncodeFile {
             | Encode::WebP { .. }
             | Encode::LinearDng { .. }
             | Encode::Pixels { .. } => {}
+        }
+        if matches!(self.signal, OutputSignal::Camera { .. }) {
+            return Err(PixlError::invalid(
+                "signal",
+                "no file can say its samples are a camera's log curve — write a frame with EncodeFrame",
+            ));
         }
         crate::encode::available(&self.encode)?;
         let caps = self.encode.caps();

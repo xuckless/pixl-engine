@@ -3,7 +3,7 @@
 Lean 4 (v4.36.0) and Mathlib (pinned in `lakefile.toml`) proofs of what PixlRGB
 claims, plus the float-level checks Lean cannot state, with the verdicts. The
 proofs reason about exact transcriptions of the Rust; that each transcription
-matches its Rust is checked by reading, not by a tool. 248 theorems, no
+matches its Rust is checked by reading, not by a tool. 253 theorems, no
 `sorry`, no `native_decide`. The headline theorems depend only on `propext`,
 `Classical.choice` and `Quot.sound`. Every numeric claim is checked by the
 kernel (`decide +kernel`) in ℚ, from the chromaticities as written.
@@ -161,6 +161,7 @@ holds it to both.
 | RGB ↔ Y′CbCr (`src/frame.rs`) | **Proved** for any luma weights with a sum below 1, which BT.601's, BT.709's and BT.2020's are: each direction undoes the other exactly, a grey has no colour, and in-range RGB has Y in [0, 1] and Cb, Cr in [−½, ½]. | `Yuv.lean` |
 | Codes, limited range | **Proved.** At every bit depth those ranges land on 16–235 and 16–240 (times 2ⁿ), inside the sample, so nothing legal is clamped. | `Yuv.lean` |
 | Codes, full range | **Proved, an edge stated.** A difference of +½ (pure red or blue) lands half a code past the top and is held there, as H.273's own equations with their clip do. | `Yuv.lean` |
+| Camera log curves (`src/color/camera_log.rs`) | **Proved** for any constants: the logarithm, the straight toe, Apple's square toe above its zero and Canon's mirrored logarithm each invert, and a curve split at a cut does where the logarithm leaves it no lower than the toe arrives. That the published constants meet at the cut is checked by `log::tests`, not proved. Written 2027-01-01 and **not yet built** by Lean. | `Camera.lean` |
 | Halved chroma (4:2:0, 4:2:2) | **Tested, not proved**: against closed forms at each siting, and both ways against FFmpeg's zscale (`tests/ffmpeg.rs`). | `src/frame.rs` |
 
 ### Still open

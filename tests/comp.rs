@@ -42,6 +42,7 @@ fn layer(name: &str, kind: CompKind) -> CompLayer {
         expressions: Vec::new(),
         motion_blur: None,
         enabled: true,
+        space: None,
     }
 }
 
@@ -136,6 +137,9 @@ fn rendered(
     let options = CompOptions {
         camera,
         audio: None,
+        master: None,
+        cuts: None,
+        shadows: None,
     };
     let report = render(RenderRequest {
         graph: graph_from_comp_with(comp, library, Uid(0), &options)?,
@@ -229,6 +233,9 @@ fn a_comps_layers_land_where_its_formulas_say() {
     let camera = Camera {
         focal_px: 100.0,
         position: [4.0, 0.0, 0.0],
+        rotation_degrees: None,
+        depth_of_field: None,
+        animation: None,
     };
     let depths = vec![solid("near", RED), far];
 
@@ -744,6 +751,275 @@ fn a_picture_is_made_where_it_has_paint() {
         assert!(full.contains(&page), "{what}: {full:?}");
         for (i, (a, b)) in got.iter().zip(&want).enumerate() {
             assert!((a - b).abs() <= 2e-6, "{what}, sample {i}: {a} for {b}");
+        }
+    }
+}
+
+// ── Three dimensions ────────────────────────────────────────────────────────
+
+fn stated<T: serde::de::DeserializeOwned>(value: Json) -> T {
+    serde_json::from_value(value).unwrap()
+}
+
+/// A solid of `colour` at `depth`, lit as a rough dielectric where `lit`,
+/// receiving shadows or not.
+fn floor(colour: [f32; 3], receives: bool) -> CompLayer {
+    let mut floor = solid("floor", colour);
+    floor.depth = Some(8.0);
+    floor.space = Some(stated(json!({
+        "shading": {"MetallicRoughness":
+            {"metallic": 0.0, "roughness": 1.0, "emissive": [0.0, 0.0, 0.0]}},
+        "shadow": {"casts": "AsMaterial", "receives": receives},
+    })));
+    floor
+}
+
+/// A directional light of 406 lux (twice SDR white's 203) shining into the
+/// screen, tilted `degrees` about the canvas axes.
+fn sun(degrees: [f32; 2]) -> CompLayer {
+    let light = json!({"Light": {"colour": [1.0, 1.0, 1.0],
+        "kind": {"Directional": {"illuminance_lux": 406.0}}}});
+    let mut sun = layer("sun", stated(light));
+    sun.space = Some(stated(json!({"tilt_degrees": {"Constant": degrees}})));
+    sun
+}
+
+/// glTF's BRDF for a dielectric of roughness 1 seen head on, under `sun`
+/// coming `degrees` off the normal: `D = 1/π`, `V = 1/(2 (n·l + 1))`,
+/// `F = 0.04 + 0.96 (1 − cos(θ/2))⁵`, times `E n·l / 203`.
+fn lit(base: f64, degrees: f64) -> f32 {
+    let n_l = degrees.to_radians().cos();
+    let f = 0.04 + 0.96 * (1.0 - (degrees.to_radians() / 2.0).cos()).powi(5);
+    let diffuse = (1.0 - f) * base / std::f64::consts::PI;
+    let specular = f / std::f64::consts::PI * 0.5 / (n_l + 1.0);
+    ((diffuse + specular) * 406.0 / 203.0 * n_l) as f32
+}
+
+fn sorted(layers: Vec<CompLayer>) -> Comp {
+    Comp {
+        ordering: LayerOrdering::DepthSorted,
+        ..comp("scene", layers)
+    }
+}
+
+fn options(camera: Option<Camera>) -> CompOptions {
+    CompOptions {
+        camera,
+        audio: None,
+        master: None,
+        cuts: None,
+        shadows: None,
+    }
+}
+
+fn through(comp: &Comp, options: &CompOptions, at: Time) -> Result<Arc<ImageValue>, PixlError> {
+    let report = render(RenderRequest {
+        graph: graph_from_comp_with(comp, &CompLibrary::empty(), Uid(0), options)?,
+        outputs: vec!["image".into()],
+        at,
+        span: RenderSpan::Instant,
+        roi: None,
+        scale: Rational { num: 1, den: 1 },
+        placement: Placement::Cpu,
+        threads: Threads::Scoped(2),
+        limits: None,
+        cancel: None,
+        cache: None,
+        resources: Resources::empty(),
+    })?;
+    match &report.outputs[0].1 {
+        Value::Image(image) => Ok(image.clone()),
+        other => panic!("expected an image, got {other:?}"),
+    }
+}
+
+fn check(image: &ImageValue, probes: &[Probe], what: &str) {
+    for &(x, y, want) in probes {
+        let got = px(image, x, y);
+        for (c, w) in want.iter().enumerate() {
+            if let Some(w) = w {
+                assert!(
+                    (got[c] - w).abs() < 2e-3,
+                    "{what} at ({x}, {y}): {got:?}, channel {c} wants {w}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_lit_layer_takes_the_light_of_its_angle() {
+    let comp = sorted(vec![floor([0.5; 3], true), sun([60.0, 0.0])]);
+    let image = through(&comp, &options(None), Time::ZERO).unwrap();
+    let want = lit(0.5, 60.0);
+    check(&image, &[(8, 8, of([want; 3]))], "60 degrees");
+}
+
+/// A sun tilted 45° about Y moves 1 px to the right for each px of depth, so a
+/// square 8 px in front of the floor, over x 4..8, shades x 12..16 of it.
+#[test]
+fn a_shadow_falls_where_geometry_puts_it() {
+    let bright = of([lit(0.5, 45.0); 3]);
+    let black = of(BLACK);
+    let casting = json!({"shadow": {"casts": {"Where": {"cutoff": 0.5}}, "receives": true}});
+    for (what, casts, receives, shaded) in [
+        ("cast on", true, true, black),
+        ("not received", true, false, bright),
+        ("a blended plane casts nothing", false, true, bright),
+    ] {
+        let mut card = square("card");
+        if casts {
+            card.space = Some(stated(casting.clone()));
+        }
+        let comp = sorted(vec![floor([0.5; 3], receives), card, sun([0.0, 45.0])]);
+        let shadowed = CompOptions {
+            shadows: Some(stated(
+                json!({"Maps": {"size": 1024, "bias": 0.05, "softness": 0}}),
+            )),
+            ..options(None)
+        };
+        let image = through(&comp, &shadowed, Time::ZERO).unwrap();
+        check(
+            &image,
+            &[(13, 6, shaded), (13, 11, bright), (5, 6, of(RED))],
+            what,
+        );
+    }
+}
+
+/// An extrusion's front lies where its path is drawn; cameras move, turn and
+/// take over from one another as the pinhole says; a 4×4 moves between keys.
+#[test]
+fn solids_and_moving_cameras_land_where_geometry_says() {
+    let knots = [[4.0, 4.0], [8.0, 4.0], [8.0, 8.0], [4.0, 8.0]]
+        .map(|p| json!({"anchor": p, "in_ctrl": p, "out_ctrl": p}));
+    let block = layer(
+        "block",
+        stated(json!({"Extrude": {
+            "outline": {"Path": {"fill_rule": "NonZero", "inverted": false, "subpaths": [
+                {"closed": true, "op": "Combine", "knots": knots}]}},
+            "solid": {"depth": 3.0, "bevel": "None", "sides": "Flat", "flatness": null,
+                "material": {"base_colour": [1.0, 0.0, 0.0], "alpha": 1.0,
+                    "base_colour_texture": "Untextured",
+                    "maps": {"metallic_roughness": "Untextured", "normal": "Untextured",
+                        "occlusion": "Untextured", "emissive": "Untextured"},
+                    "shading": "Unlit", "alpha_mode": "Opaque", "faces": "Front"}}}})),
+    );
+    let still = Camera {
+        focal_px: 100.0,
+        position: [0.0; 3],
+        rotation_degrees: None,
+        depth_of_field: None,
+        animation: None,
+    };
+    let right = Camera {
+        position: [4.0, 0.0, 0.0],
+        ..still.clone()
+    };
+    let moving = Camera {
+        animation: Some(stated(json!({
+            "focal_px": null, "rotation_degrees": null, "aperture_diameter": null,
+            "focus_distance": null,
+            "position": {"keys": [
+                {"at": {"ticks": 0, "timescale": 1}, "value": [0.0, 0.0, 0.0],
+                    "easing": "Linear"},
+                {"at": {"ticks": 1, "timescale": 1}, "value": [8.0, 0.0, 0.0],
+                    "easing": "Linear"}]}}))),
+        ..still.clone()
+    };
+    // A quarter turn of roll carries the square at (4..8, 4..8) to (4..8, 8..12).
+    let rolled = Camera {
+        rotation_degrees: Some([0.0, 0.0, 90.0]),
+        ..still.clone()
+    };
+    let cut = CompOptions {
+        cuts: Some(vec![stated(json!({"at": {"ticks": 1, "timescale": 1},
+            "camera": {"focal_px": 100.0, "position": [4.0, 0.0, 0.0]}}))]),
+        ..options(Some(still.clone()))
+    };
+    let two = Time {
+        ticks: 2,
+        timescale: 1,
+    };
+    let here = vec![(5, 5, of(RED)), (12, 12, CLEAR), (2, 5, CLEAR)];
+    let left = vec![(1, 5, of(RED)), (6, 5, CLEAR)];
+    for (what, with, at, probes) in [
+        ("no camera", options(None), Time::ZERO, &here),
+        ("a camera", options(Some(still)), Time::ZERO, &here),
+        ("moved", options(Some(right)), Time::ZERO, &left),
+        ("moving", options(Some(moving)), HALF, &left),
+        ("before the cut", cut.clone(), Time::ZERO, &here),
+        ("after it", cut, two, &left),
+        (
+            "rolled",
+            options(Some(rolled)),
+            Time::ZERO,
+            &vec![(5, 9, of(RED)), (5, 5, CLEAR)],
+        ),
+    ] {
+        // A face-on front at depth 0 is seen at its own size by every camera.
+        let image = through(&sorted(vec![block.clone()]), &with, at).unwrap();
+        check(&image, probes, what);
+    }
+
+    let mut slid = square("slid");
+    let matrix = |x: f32| {
+        let mut m = [0.0f32; 16];
+        (m[0], m[5], m[10], m[15], m[12]) = (1.0, 1.0, 1.0, 1.0, x);
+        m
+    };
+    slid.space = Some(stated(json!({"transform4": {"keys": [
+        {"at": {"ticks": 0, "timescale": 1}, "value": matrix(0.0), "easing": "Linear"},
+        {"at": {"ticks": 1, "timescale": 1}, "value": matrix(8.0), "easing": "Linear"}]}})));
+    let image = through(&comp("slid", vec![slid]), &options(None), HALF).unwrap();
+    check(&image, &[(9, 5, of(RED)), (5, 5, CLEAR)], "a 4×4 over time");
+}
+
+#[test]
+fn what_a_flat_comp_cannot_draw_is_refused_by_field() {
+    let lens = Camera {
+        focal_px: 100.0,
+        position: [0.0; 3],
+        rotation_degrees: None,
+        depth_of_field: Some(stated(json!({"ThinLens":
+            {"aperture_diameter": 1.0, "focus_distance": 100.0, "samples": 4}}))),
+        animation: None,
+    };
+    let mut matted = solid("red", RED);
+    matted.matte = Some(MatteRef {
+        source: "sun".into(),
+        mode: MatteMode::Alpha,
+    });
+    let cuts = CompOptions {
+        cuts: Some(Vec::new()),
+        ..options(None)
+    };
+    for (comp, with, want) in [
+        (
+            comp("flat", vec![sun([0.0, 0.0])]),
+            options(None),
+            "layers[0].kind",
+        ),
+        (
+            comp("flat", vec![floor(RED, true)]),
+            options(None),
+            "layers[0].space.shading",
+        ),
+        (
+            comp("flat", vec![square("a")]),
+            options(Some(lens)),
+            "options.camera.depth_of_field",
+        ),
+        (sorted(vec![square("a")]), cuts, "options.cuts"),
+        (
+            sorted(vec![matted, sun([0.0, 0.0])]),
+            options(None),
+            "layers[0].matte.source",
+        ),
+    ] {
+        match through(&comp, &with, Time::ZERO) {
+            Err(PixlError::InvalidRequest { field, .. }) => assert_eq!(field, want),
+            other => panic!("{want}: {:?}", other.map(|i| i.rect)),
         }
     }
 }

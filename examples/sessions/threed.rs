@@ -290,8 +290,14 @@ fn posed(size: [u32; 2], ordering: LayerOrdering) -> Res<Graph> {
         camera: Some(Camera {
             focal_px: focal,
             position: [0.0; 3],
+            rotation_degrees: None,
+            depth_of_field: None,
+            animation: None,
         }),
         audio: None,
+        master: None,
+        cuts: None,
+        shadows: None,
     };
     let graph = out_of(
         graph_from_comp_with(&comp, &CompLibrary::default(), Uid(0), &options)?,

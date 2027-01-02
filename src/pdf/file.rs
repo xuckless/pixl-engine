@@ -1,11 +1,13 @@
 //! A PDF file as objects: header, cross-reference tables and streams, object
 //! streams, the page tree. The bytes are untrusted: every offset, length and
 //! index is checked, nesting and counts are capped, and a damaged cross
-//! reference is repaired by scanning (and reported, never silent).
+//! reference is repaired by scanning (and reported, never silent). An
+//! encrypted file is opened with the caller's password as its objects are read.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::crypt::{PdfEncryption, Security};
 use super::filter::{self, Decoded};
 use super::object::{Dict, Lexer, ObjId, Object, Stream};
 use crate::error::PixlError;
@@ -69,15 +71,25 @@ pub struct PdfFile {
     stops: Vec<usize>,
     /// The stream bytes that may still be searched and copied.
     stream_left: usize,
+    /// The keys of an encrypted file.
+    security: Option<Security>,
     /// Whether the cross reference was damaged and objects were found by
     /// scanning instead.
     pub repaired: bool,
 }
 
 impl PdfFile {
-    /// Parse `bytes`. Refused by `source` when it is not a PDF, is encrypted,
-    /// or its structure cannot be read even by scanning.
+    /// [`PdfFile::open_with`] and no password.
+    #[cfg(test)]
     pub fn open(bytes: &[u8]) -> Result<PdfFile, PixlError> {
+        PdfFile::open_with(bytes, None)
+    }
+
+    /// Parse `bytes`. Refused by `source` when it is not a PDF or its
+    /// structure cannot be read even by scanning, and by `password` when an
+    /// encrypted file is given none or a wrong one, or another file is given
+    /// one.
+    pub fn open_with(bytes: &[u8], password: Option<&str>) -> Result<PdfFile, PixlError> {
         let head = find(bytes, b"%PDF-", 0, 1024)
             .ok_or_else(|| bad("no `%PDF-` header in the first 1024 bytes: this is not a PDF"))?;
         let mut f = PdfFile {
@@ -89,28 +101,71 @@ impl PdfFile {
             reading: Vec::new(),
             stops: Vec::new(),
             stream_left: 0,
+            security: None,
             repaired: false,
         };
         f.stream_left = f.stream_work();
         let read = f.read_xref();
         // Before the catalog is asked for: in an encrypted file it may lie in
-        // a stream that cannot be read.
-        f.plain()?;
-        if read.is_err() || f.root().is_err() {
-            f.rebuild()?;
+        // a stream only the key opens.
+        if read.is_err() || f.unlock(password).is_err() || f.root().is_err() {
+            f.rebuild(password)?;
         }
         Ok(f)
     }
 
-    /// Refuse an encrypted file.
-    fn plain(&self) -> Result<(), PixlError> {
-        match self.trailer.get("Encrypt") {
-            Some(_) => Err(PixlError::invalid(
-                "source",
-                "the PDF is encrypted (its trailer has /Encrypt): decrypt it first, this reader does not guess keys",
-            )),
-            None => Ok(()),
+    /// How an encrypted file was opened.
+    pub fn encryption(&self) -> Option<&PdfEncryption> {
+        self.security.as_ref().map(|s| &s.report)
+    }
+
+    /// Take the key from the trailer's `/Encrypt` and `password`, and forget
+    /// what was read without it.
+    fn unlock(&mut self, password: Option<&str>) -> Result<(), PixlError> {
+        let refused = |why: &str| Err(PixlError::invalid("password", why));
+        let Some(entry) = self.trailer.get("Encrypt").cloned() else {
+            return match password {
+                Some(_) => refused("the PDF is not encrypted: state no password"),
+                None => Ok(()),
+            };
+        };
+        let Some(password) = password else {
+            return refused(
+                "the PDF is encrypted (its trailer has /Encrypt): state its user or owner password, an empty one too",
+            );
+        };
+        let own = match &entry {
+            Object::Ref(r) => Some(r.num),
+            _ => None,
+        };
+        let Object::Dict(mut d) = self.resolve(&entry)? else {
+            return Err(bad("/Encrypt is not a dictionary"));
+        };
+        for v in d.0.values_mut() {
+            *v = self.resolve(v)?;
         }
+        if let Some(Object::Dict(cf)) = d.0.get_mut("CF") {
+            for v in cf.0.values_mut() {
+                *v = self.resolve(v)?;
+            }
+        }
+        let first = match self.trailer.get("ID").cloned() {
+            Some(ids) => match self.resolve(&ids)? {
+                Object::Array(a) => a.into_iter().next(),
+                _ => None,
+            },
+            None => None,
+        };
+        let id = match first {
+            Some(Object::Str(s)) => s,
+            _ => Vec::new(),
+        };
+        let security = Security::open(&d, &id, password, own)?;
+        self.cache.clear();
+        self.objstms.clear();
+        self.stream_left = self.stream_work();
+        self.security = Some(security);
+        Ok(())
     }
 
     fn stream_work(&self) -> usize {
@@ -313,7 +368,8 @@ impl PdfFile {
 
     /// Repair: find every `N G obj` by scanning, and the trailer by its
     /// keyword or by the catalog object.
-    fn rebuild(&mut self) -> Result<(), PixlError> {
+    fn rebuild(&mut self, password: Option<&str>) -> Result<(), PixlError> {
+        self.security = None;
         self.xref.clear();
         self.cache.clear();
         self.objstms.clear();
@@ -363,7 +419,8 @@ impl PdfFile {
             self.xref.insert(n, Entry::Offset(off));
         }
         // Trailers by keyword (the last with a /Root wins).
-        let mut encrypt = None;
+        // The last dictionary that names `/Encrypt`: its key and `/ID` hold.
+        let mut sealed: Option<Dict> = None;
         let mut at = 0usize;
         while let Some(t) = find(&self.data, b"trailer", at, self.data.len()) {
             at = t + 7;
@@ -372,7 +429,9 @@ impl PdfFile {
             let end = next.unwrap_or(self.data.len()).min(self.stop_after(t));
             let mut lx = Lexer::new(&self.data[..end], at);
             if let Ok(Object::Dict(td)) = lx.object(true, 0) {
-                encrypt = td.get("Encrypt").cloned().or(encrypt);
+                if td.get("Encrypt").is_some() {
+                    sealed = Some(td.clone());
+                }
                 if td.get("Root").is_some() {
                     self.trailer = td;
                 }
@@ -400,7 +459,9 @@ impl PdfFile {
                 match dd.get("Type").and_then(Object::name) {
                     Some("Catalog") => catalog = Some(n),
                     Some("XRef") => {
-                        encrypt = dd.get("Encrypt").cloned().or(encrypt);
+                        if dd.get("Encrypt").is_some() {
+                            sealed = Some(dd.clone());
+                        }
                         if dd.get("Root").is_some() {
                             xref_trailer = Some(dd.clone());
                         }
@@ -413,10 +474,14 @@ impl PdfFile {
         if self.trailer.get("Root").is_none() {
             self.trailer = xref_trailer.unwrap_or_default();
         }
-        if let Some(e) = encrypt {
-            self.trailer.0.insert("Encrypt".into(), e);
+        if let Some(sealed) = sealed {
+            for key in ["Encrypt", "ID"] {
+                if let Some(v) = sealed.get(key) {
+                    self.trailer.0.insert(key.into(), v.clone());
+                }
+            }
         }
-        self.plain()?;
+        self.unlock(password)?;
         for (off, n) in objstms {
             if let Ok(list) = self.load_objstm(n) {
                 for (i, (inner, _)) in list.iter().enumerate() {
@@ -481,7 +546,20 @@ impl PdfFile {
             num: u32::try_from(num).map_err(|_| bad("an object number is out of range"))?,
             r#gen: u16::try_from(r#gen).unwrap_or(0),
         };
-        let obj = lx.object(true, 0)?;
+        let mut obj = lx.object(true, 0)?;
+        // Neither the `/Encrypt` dictionary nor a cross-reference stream is
+        // sealed.
+        let xref = obj
+            .dict()
+            .and_then(|d| d.get("Type"))
+            .and_then(Object::name)
+            == Some("XRef");
+        if let Some(s) = &self.security
+            && s.own != Some(id.num)
+            && !xref
+        {
+            s.open_strings(id, &mut obj);
+        }
         let Object::Dict(dict) = obj else {
             return Ok((id, obj));
         };
@@ -532,7 +610,16 @@ impl PdfFile {
             }
         };
         self.spend(len)?;
-        let raw: Arc<[u8]> = Arc::from(&self.data[p..p + len]);
+        let mut raw: Arc<[u8]> = Arc::from(&self.data[p..p + len]);
+        if self.security.is_some() && !xref {
+            let filters = self.filters(&dict)?;
+            if let Some(s) = &self.security
+                && s.own != Some(id.num)
+            {
+                let method = s.stream_method(&dict, &filters)?;
+                raw = s.open_bytes(method, id, &raw).into();
+            }
+        }
         Ok((id, Object::Stream(Arc::new(Stream { dict, raw }))))
     }
 

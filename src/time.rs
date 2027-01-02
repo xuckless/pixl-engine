@@ -10,7 +10,8 @@
 //!   at the request, not in the constructors). Order is by value across
 //!   timescales.
 //! - [`Time::frame_index`] rounds to the nearest frame, ties away from zero.
-//! - Drop-frame timecode applies only at 30000/1001 and 60000/1001.
+//! - Drop-frame timecode applies only at 30000/1001 and 60000/1001, and is
+//!   written with `;` before the frames.
 
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
@@ -621,8 +622,8 @@ fn df_label(f: i64, nominal: i64, drop: i64) -> (i64, i64, i64, i64) {
 /// `t` as `HH:MM:SS:FF` at `rate` — the frame is
 /// [`Time::frame_index`]'s (nearest, ties away from zero), then numbered
 /// drop-frame when `drop` and the rate is one of the two drop rates
-/// (see the module docs). A negative time is prefixed `-` and numbered
-/// by its magnitude.
+/// (see the module docs), which is written `HH:MM:SS;FF`. A negative time is
+/// prefixed `-` and numbered by its magnitude.
 pub fn timecode(t: Time, rate: FrameRate, drop: bool) -> String {
     let f = t.frame_index(rate);
     let (sign, f) = if f < 0 {
@@ -630,18 +631,73 @@ pub fn timecode(t: Time, rate: FrameRate, drop: bool) -> String {
     } else {
         ("", f)
     };
-    let (h, m, s, ff) = match (drop, rate.drop_frame()) {
-        (true, Some((nominal, dropped))) => df_label(f, nominal, dropped),
-        _ => {
+    let ((h, m, s, ff), mark) = match (drop, rate.drop_frame()) {
+        (true, Some((nominal, dropped))) => (df_label(f, nominal, dropped), ';'),
+        (true, None) | (false, _) => {
             let nominal = rate.nominal().max(1);
             let total_s = f / nominal;
-            (
+            let label = (
                 total_s / 3600,
                 (total_s / 60) % 60,
                 total_s % 60,
                 f % nominal,
-            )
+            );
+            (label, ':')
         }
     };
-    format!("{sign}{h:02}:{m:02}:{s:02}:{ff:02}")
+    format!("{sign}{h:02}:{m:02}:{s:02}{mark}{ff:02}")
+}
+
+/// The time of the frame `text` labels at `rate`: [`timecode`] read back.
+/// `HH:MM:SS:FF` counts every number; `HH:MM:SS;FF` is drop-frame (SMPTE
+/// 12M), at 30000/1001 and 60000/1001 only. Hours take 2 to 9 digits, minutes
+/// and seconds 2, frames 2 to 4; a leading `-` is a time before zero.
+/// Refused by `rate.fps` unless it is a reduced rate above 0, and by `text`
+/// when it is not so written, a number is past its range, `;` stands at
+/// another rate, or the label is one drop-frame skips (the first 2, or 4, of
+/// every minute but each tenth).
+pub fn read_timecode(text: &str, rate: FrameRate) -> Result<Time, PixlError> {
+    rate.fps.validate("rate.fps")?;
+    if rate.fps.num <= 0 {
+        return Err(PixlError::invalid("rate.fps", "must be above 0"));
+    }
+    let refused = |why: &str| PixlError::invalid("text", format!("{text:?} {why}"));
+    let written = || refused("is not HH:MM:SS:FF or HH:MM:SS;FF");
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let mark = rest.rfind([':', ';']).ok_or_else(written)?;
+    let (clock, frames) = (&rest[..mark], &rest[mark + 1..]);
+    let parts: Vec<&str> = clock.split(':').chain([frames]).collect();
+    let [h, m, s, ff] = parts[..] else {
+        return Err(written());
+    };
+    let number = |digits: &str, most: usize| {
+        if (2..=most).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) {
+            digits.parse::<i128>().map_err(|_| written())
+        } else {
+            Err(written())
+        }
+    };
+    let (h, m, s, ff) = (number(h, 9)?, number(m, 2)?, number(s, 2)?, number(ff, 4)?);
+    let nominal = i128::from(rate.nominal().max(1));
+    if m > 59 || s > 59 || ff >= nominal {
+        return Err(refused("has a number past its range"));
+    }
+    let minutes = h * 60 + m;
+    let mut count = (minutes * 60 + s) * nominal + ff;
+    if rest[mark..].starts_with(';') {
+        let Some((_, dropped)) = rate.drop_frame() else {
+            return Err(refused("is drop-frame, which only 29.97 and 59.94 are"));
+        };
+        let dropped = i128::from(dropped);
+        if s == 0 && ff < dropped && m % 10 != 0 {
+            return Err(refused("is a label drop-frame skips"));
+        }
+        count -= dropped * (minutes - minutes / 10);
+    }
+    let (num, den) = rate.fps.wide();
+    let signed = if negative { -count } else { count };
+    Ok(Time::seconds(Rational::reduced(signed * den, num)))
 }

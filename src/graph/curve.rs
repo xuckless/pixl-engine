@@ -73,6 +73,10 @@ pub enum Interp {
     Step,
     /// A straight line to the next key.
     Linear,
+    /// A quarter sine to the next key, a fade of equal power: rising from `a`
+    /// to `b` it is `a + (b − a)·sin(u·π/2)`, falling `b + (a − b)·cos(u·π/2)`,
+    /// `u` from 0 to 1 along the segment.
+    EqualPower,
     /// The graph editor's cubic in (seconds, value): `out` is this key's
     /// handle as an offset `(dt ≥ 0, dvalue)` from it, `in_` the next key's
     /// handle as an offset `(dt ≤ 0, dvalue)` from that key. Each `dt` lies
@@ -210,6 +214,15 @@ impl Curve {
                 Ok(match a.interp {
                     Interp::Step => a.value,
                     Interp::Linear => a.value + (b.value - a.value) * ((x - t0) / (t1 - t0)),
+                    Interp::EqualPower => {
+                        let u = (x - t0) / (t1 - t0);
+                        let (sin, cos) = (u * std::f64::consts::FRAC_PI_2).sin_cos();
+                        if b.value >= a.value {
+                            a.value + (b.value - a.value) * sin
+                        } else {
+                            b.value + (a.value - b.value) * cos
+                        }
+                    }
                     Interp::Bezier { out, in_ } => {
                         let u = solve_u(t0, t0 + out[0], t1 + in_[0], t1, x);
                         bez(a.value, a.value + out[1], b.value + in_[1], b.value, u)
@@ -497,8 +510,8 @@ impl NodeKind {
 /// `/rgb` or `/rgb/{i}`; `VectorFill` `/paint/Solid[/{i}]`; `VectorStroke`
 /// and `PathOutlineStroke` `/stroke/width|opacity|paint/Solid[/{i}]`;
 /// `PathLiteral` `/path/subpaths/{s}/knots/{k}/anchor|in_ctrl|out_ctrl[/{i}]`;
-/// `PlaneBlur` `/sigma`; `PathOffset` `/distance`; `TrimPath` `/start|end`;
-/// `TimeRemap` `/seconds`; and a `Plugin`'s `/params/…`, whose leaf stays
+/// `PlaneBlur` `/sigma`; `PathOffset` and `PathAlong` `/distance`; `TrimPath`
+/// `/start|end`; `TimeRemap` `/seconds`; and a `Plugin`'s `/params/…`, whose leaf stays
 /// JSON. A whole vector takes a JSON value, never a sample. Everything else — other kinds,
 /// other paths on these kinds, out-of-range or non-canonical indices —
 /// answers [`TypedPatch::NotTyped`] unmutated, and the caller falls back
@@ -605,6 +618,10 @@ pub(crate) fn patch_typed_leaf(
         NodeKind::TrimPath(p) => match segs.as_slice() {
             [only] if only == "start" => assign_f32(&mut p.start, assign),
             [only] if only == "end" => assign_f32(&mut p.end, assign),
+            _ => Ok(TypedPatch::NotTyped),
+        },
+        NodeKind::PathAlong(p) => match segs.as_slice() {
+            [only] if only == "distance" => assign_f64(&mut p.distance, assign),
             _ => Ok(TypedPatch::NotTyped),
         },
         NodeKind::TimeRemap(p) => match segs.as_slice() {

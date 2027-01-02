@@ -31,6 +31,7 @@
 //! [`export_manifest`].
 
 use super::document::layer_content_to_nodes;
+use super::master::{GraphMaster, graph_with_master};
 use super::{LowerBuilder, leaf, param_curve};
 use crate::color::grade::Blend;
 use crate::document::{DocumentLayer, DocumentLayerKind};
@@ -66,6 +67,7 @@ use crate::video::{
     Between, Clip, ClipSource, ExportManifest, MAX_RANGE_FRAMES, ManifestEntry, Param, Timeline,
     Transition, TransitionKind, clip_at, identity_transform,
 };
+use pixl_audio::unit::FadeShape;
 
 const DISPLAY: ColourState = ColourState {
     headroom_nits: None,
@@ -96,16 +98,19 @@ pub fn still_key(track: usize, clip: usize) -> String {
 
 /// [`graph_from_timeline_with`] for a timeline with no audio tracks.
 pub fn graph_from_timeline(timeline: &Timeline, namespace: Uid) -> Result<Graph, PixlError> {
-    graph_from_timeline_with(timeline, namespace, None)
+    graph_from_timeline_with(timeline, namespace, None, None)
 }
 
 /// `timeline` as a graph. Audio clips need `audio` (their rate, channels
 /// are the caller's to state; render with `RenderSpan::Interval`): a timeline with audio
-/// clips and `audio = None` is refused by `audio_tracks`.
+/// clips and `audio = None` is refused by `audio_tracks`. `master` takes
+/// the `"image"` output through a master
+/// ([`super::master::graph_with_master`]): one curve for every frame.
 pub fn graph_from_timeline_with(
     timeline: &Timeline,
     namespace: Uid,
     audio: Option<TimelineAudio>,
+    master: Option<&GraphMaster>,
 ) -> Result<Graph, PixlError> {
     timeline.validate()?;
     let has_audio = timeline
@@ -215,7 +220,11 @@ pub fn graph_from_timeline_with(
     if let Some(format) = audio.filter(|_| has_audio) {
         outputs.push(("audio", lower_audio(&mut b, timeline, format)?));
     }
-    Ok(b.finish(&outputs))
+    let graph = b.finish(&outputs);
+    match master {
+        Some(master) => graph_with_master(graph, "image", namespace, master),
+        None => Ok(graph),
+    }
 }
 
 /// The row, its animated leaves and the picture node of one clip.
@@ -525,12 +534,15 @@ fn lower_audio(
                 );
             }
             if clip.fade_in.is_some() || clip.fade_out.is_some() {
-                cur = gain_stage(
-                    b,
-                    "fade",
-                    cur,
-                    fade_curve(clip.start, clip.duration, clip.fade_in, clip.fade_out),
-                );
+                let mut ramps = fade_curve(clip.start, clip.duration, clip.fade_in, clip.fade_out);
+                let shaped = match clip.fade_shape {
+                    FadeShape::Linear => Interp::Linear,
+                    FadeShape::EqualPower => Interp::EqualPower,
+                };
+                if let Curve::Keys(keys) = &mut ramps {
+                    keys.iter_mut().for_each(|k| k.interp = shaped.clone());
+                }
+                cur = gain_stage(b, "fade", cur, ramps);
             }
             mixed.push(cur);
         }

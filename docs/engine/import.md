@@ -40,8 +40,37 @@ are `Still`/`RasterImage` -> `Place`; `<text>` is `TextShape` -> `TextLayout`
 | `paint-order`, `vector-effect` | fill, stroke and markers in the order stated; `non-scaling-stroke` keeps the stroke's width and dashes in canvas pixels (and `markerUnits="strokeWidth"` follows) | other `vector-effect`s |
 | `mix-blend-mode` | the separable names mapped (`multiply` to `exclusion`); any other mode refuses the import by `source.mix-blend-mode` | |
 | `<text>`, `<tspan>` | `font-family`, `font-weight` and `font-style` through `SvgFonts`; `letter-spacing`, `word-spacing`; the baseline at `y`; `<textPath>` along a `<path>` from `startOffset`; gradients and patterns in user space. Characters keep document order; a `<tspan>` without `x`/`y` is a span of its block with its own font, size and spacing. White space collapses unless `xml:space="preserve"`. Outlines are moved by the transform and then filled on the canvas | a tspan's own paint, opacity or `text-anchor`; a paint measured by the text's box; a stroke; `text-decoration`; `dx`, `dy`, `rotate`, `textLength`, `x`/`y` past the first; `font-size` 0 |
-| `filter` | no | yes |
-| `foreignObject`, scripts | no | yes |
+| `filter` | `<filter>` and the CSS filter functions (below) | a filter under a rotation, shear or mirroring; see below |
+| `foreignObject`, scripts | no: a `foreignObject` holds another language's document, which PIXL does not lay out | yes |
+
+### Filters
+
+Each `filter` item is one `SvgFilter` node ([graph.md](graph.md)) over what the
+element draws, before its `clip-path`, `mask` and `opacity`. A filter that
+cannot be taken whole is listed and the element drawn without it.
+
+- **Primitives:** all of Filter Effects 1's: `feFlood`, `feOffset`, `feBlend`
+  (the sixteen modes), `feComposite` (`arithmetic` too), `feMerge`,
+  `feColorMatrix`, `feComponentTransfer`, `feGaussianBlur` (the exact Gaussian,
+  3σ), `feDropShadow`, `feMorphology`, `feTile`, `feImage` of an embedded PNG,
+  `feDisplacementMap`, `feConvolveMatrix`, `feTurbulence`,
+  `feDiffuseLighting`, `feSpecularLighting`.
+- **Read:** `filterUnits`, `primitiveUnits`, the region and each primitive's
+  subregion, `in`, `in2`, `result`, `href` chains, and
+  `color-interpolation-filters` (`linearRGB` where unstated; sRGB primaries).
+  `kernelUnitLength` unstated is one canvas pixel.
+- **CSS functions:** `blur`, `brightness`, `contrast`, `drop-shadow`,
+  `grayscale`, `hue-rotate`, `invert`, `opacity`, `saturate`, `sepia`, and
+  `url()` among them, applied in order, on sRGB codes over the whole canvas.
+- **Listed:** `BackgroundImage`, `BackgroundAlpha`, `FillPaint`,
+  `StrokePaint`; `feImage` of an element or a file outside the document; a
+  bounding box that is not known (a `<text>`); a filter on a `<tspan>`; values
+  outside a node's bounds (64 steps, kernel order 32, 16 octaves, radius and σ
+  1000 canvas pixels).
+- **Stated limits:** the source is what the element draws on the canvas, and
+  the region is cut to the canvas, so a blur or shadow of what lies outside it
+  is not there. `baseFrequency` is cycles a user unit under either
+  `primitiveUnits`.
 
 `SvgImportRequest.fonts: SvgFonts { families: [SvgFontFamily { family, weights:
 [from, to], weight_axis: Fixed | Variable, slant: Upright | Italic, font,
@@ -114,8 +143,31 @@ inherited resources. **Hardening:** every offset, length and index is checked;
 nesting depth 64; at most 4 M objects, 20 000 pages, 256 MiB decoded per
 stream, reference chains 32, form depth 12, `q` depth 256, operand stack 4096;
 image and canvas sizes are checked against `limits` before a buffer exists;
-the cancel token is read every 64 operators. A page runs at most `max_paint_operations` form, soft mask and tile streams (and that many painting operators; a pattern counts once each time it is built), and a stream that runs itself is run once. A `/W` or `/W2` array of more than 2^20 widths, repeats included, makes its font unusable. An encrypted file is refused by
-`source`.
+the cancel token is read every 64 operators. A page runs at most `max_paint_operations` form, soft mask and tile streams (and that many painting operators; a pattern counts once each time it is built), and a stream that runs itself is run once. A `/W` or `/W2` array of more than 2^20 widths, repeats included, makes its font unusable.
+
+**Encrypted files** (`src/pdf/crypt.rs`, `cipher.rs`; ISO 32000-2 §7.6): the
+standard security handler, revisions 2 to 6: RC4 with 40 to 128 bits, AES-128
+and AES-256, strings and streams, `StmF`/`StrF`, `Identity` and a stream's own
+`Crypt` filter, metadata left clear where `EncryptMetadata` is false. The
+request's `password` is the user's or the owner's; an empty one is stated as
+`""`. A missing or wrong one is refused by `password`, and so is one stated
+for a file that is not encrypted. Revisions 2 to 4 read it in PDFDocEncoding;
+5 and 6 take its UTF-8, the first 127 bytes, **without SASLprep**: a password
+that SASLprep would change is stated already prepared. The report's
+`encryption` gives the revision, which password opened the file and what `/P`
+permits; PIXL enforces none of it. Not read: public-key and other handlers, and
+embedded-file filters (`EFF`).
+
+**Optional content** (`lower/pdf/layers.rs`, §8.11): the request's `layers` is
+`FileDefault` (`/OCProperties /D`: `BaseState`, `ON`, `OFF`, `Intent`) or
+`On(ids)`, the groups to draw, by object number; an id that is no group is
+refused by `layers`. The report's `layers` lists each group's `id`, `name` and
+whether it was on. Honoured: `BDC /OC` in any content stream and an XObject's
+`/OC`; membership dictionaries with the four policies, and visibility
+expressions (32 deep, 4096 terms). Where content is off nothing is painted, but
+state, clips and the text pen go on. A group whose intent the configuration
+does not name hides nothing. Usage application (`/AS`) is listed in `skipped`,
+not applied; alternate configurations (`Configs`) are not read.
 
 What the parsers bound (2026-12-29): an xref stream names no object past 4 M;
 a repair reads each object no further than the next one found, in file order,
@@ -144,8 +196,32 @@ PostScript `.ai`) is refused by `source`.
 | images: raw samples, DCT, JPEG 2000, fax, JBIG2, inline ones; `SMask`, stencil `Mask`, colour key, `ImageMask` | `Still` -> `Matrix4` -> `Place` (stencil: `LumaToPlane` -> `PaintFill`). A picture and its mask meet at the larger one's size | a mask's `/Matte` is undone in the image's own space, at a mask of the image's size; a colour key under an `/SMask` is ignored, as the standard says. JPEG 2000's high-throughput blocks (Part 15) |
 | form XObjects | expanded in place; a Group that is isolated (`/I`), or met with alpha < 1, a blend or a soft mask is a `Subgraph` | cycles, depth over 12 |
 | ExtGState: `LW LC LJ ML D Font CA ca BM SMask` | applied; `OP op OPM` as the request's `PdfOverprint` states: `Knockout` lists them, `Multiply` multiplies an object that names only some inks (Separation, DeviceN, DeviceCMYK under `OPM` 1) onto the page in linear light, so an ink both hold counts twice; a soft mask is its group's alpha (`AlphaToPlane`) or luminosity (`EncodedLumaToPlane`), intersected with the clip; its `/TR` as a `PlaneCurve` of 256 values | an unknown blend mode (Normal) |
-| text: embedded TrueType, OpenType, CFF, Type 1 and Type 3; simple fonts (every predefined encoding, `Differences`) and CID fonts under Identity-H, Identity-V or an embedded CMap (vertical ones by `/W2` and `/DW2`) | `GlyphRun` -> `GlyphOutlines` -> `VectorFill`/`VectorStroke` at the file's own glyph positions (no shaping); a CFF or Type 1 program, and any font skewed or mirrored, as paths; a Type 3 glyph as its content | non-embedded; the other predefined CMaps (`UniJIS-UTF16-H` and the like), whose tables a file only names |
-| annotations, forms, optional content, marked content | no | not read; a page with `/Annots` and a file with `/OCProperties` (every layer is drawn) say so |
+| text: embedded TrueType, OpenType, CFF, Type 1 and Type 3, and the caller's `fonts` for those not embedded; simple fonts (every predefined encoding, `Differences`) and CID fonts under Identity-H, Identity-V, an embedded CMap or one of the caller's `cmaps` (vertical ones by `/W2` and `/DW2`) | `GlyphRun` -> `GlyphOutlines` -> `VectorFill`/`VectorStroke` at the file's own glyph positions (no shaping); a CFF or Type 1 program, and any font skewed or mirrored, as paths; a Type 3 glyph as its content | a font neither embedded nor stated; a CMap neither in the file nor in `cmaps` |
+| annotations and form widgets, under `annotations: Draw` | the normal appearance (`/AP /N`, in the state `/AS` names) as a form, its `BBox` under `Matrix` laid on `Rect` (§12.5.5), over the page's content in `/Annots` order | hidden, no-view, invisible non-standard ones and ones with no appearance are listed; popups are closed, so nothing; `NoRotate` on a turned page is drawn turned. Under `Leave` a page with `/Annots` says so |
+| form fields | not nodes: `PdfImportReport.fields`, by full name, with type and `/V` | XFA; a field of no known type; `/NeedAppearances` is noted, the stored appearances drawn |
+| optional content, marked content | no | not read; a file with `/OCProperties` (every layer is drawn) says so |
+
+### CMaps and fonts the file only names
+
+The predefined CMaps of ISO 32000-2 table 116 other than `Identity-H/V` are
+data PIXL does not hold: the caller gives their files in `cmaps`, by name, read
+by the parser embedded ones use (`usecmap` looks there too, eight deep).
+
+`fonts` maps a `/BaseFont` name, exactly, to a font file (`PdfFontFile`: bytes,
+`format`, face `index`, `glyphs_by`). `PdfImportReport.fonts_asked` lists every
+name asked for on the imported pages, stated or not.
+
+- A simple font finds glyphs by its encoding; a non-symbolic one with no base
+  encoding starts from StandardEncoding (§9.6.6.1), `Symbol` and
+  `ZapfDingbats` excepted. The file's `/Widths` place the glyphs; with none (the
+  standard 14), the supplied font's advances do.
+- A composite font, `glyphs_by: Unicode`: each code's character, from
+  `/ToUnicode` or from a `Uni*` CMap's own codes, is looked up in the font's
+  `cmap`; a character it lacks is its `.notdef`, and a `/ToUnicode` entry of
+  several characters is one. Widths stay the file's. No vertical glyph variants
+  are substituted.
+- `glyphs_by: Cid`: as for an embedded program. Right only for the font the
+  file was made with or one of the same character collection.
 
 Page output `image` = a `Crop` of the composited picture; pictures are in
 `PdfImportReport.stills`, font programs in `fonts` (both go to
@@ -168,6 +244,52 @@ adjustments Adobe publishes no formula for and unsupported modes in `notes`.
 What is held at once counts together against `limits.max_pixels`: a GIF's
 frames; a PSD graph's layers, mask planes, canvas and profile copies (four
 bytes a pixel); a TIFF's pages and their metadata.
+
+### PSD in full
+
+**Samples.** 8, 16 and 32-bit (float, linear: state a linear `colour`) RGB and
+grey; 8 and 16-bit CMYK and Lab. CMYK goes through the file's CMYK ICC
+profile, else the ICC profile `colour` states, else it is refused by
+`colour`; Lab is read against D50. CMYK and Lab pictures are converted to
+linear PixlRGB (perceptual with black point compensation for CMYK) and blend
+as RGB, not in their own channels. A 16 or 32-bit document's layers are in its
+`Lr16` or `Lr32` block. `convert`'s flat decode composites 8-bit RGB and grey
+layers only, and reads a file without layers at any depth.
+
+**Masks.** The user mask and the vector mask (`vmsk`, `vsms`: its path as a
+`PathLiteral` filled by `VectorFill`, even-odd within a shape), each with its
+density (`PlaneCurve`) and feather (`PlaneBlur`). They shape the layer's
+effects unless the file says they hide them.
+
+**Fill opacity** thins the layer's paint, not its effects. In the eight modes
+where Photoshop's fill differs from opacity it is taken as opacity, and noted.
+
+**Blend If.** A `BlendRange` per channel stated: this layer's and the
+underlying picture's values in `blend_space`, composite grey as
+`0.3 R + 0.59 G + 0.11 B`. RGB and grey files; not on adjustments or
+pass-through groups.
+
+**Knockout.** The layer replaces, inside its shape, what lies below with its
+paint over what it cuts to: what is below its pass-through group (shallow),
+else transparency (a Background layer is not told apart). Not with effects.
+
+**Fill layers** (`SoCo`, `GdFl`, `PtFl`) are `PaintFill`s over the canvas,
+shaped by their masks. One PIXL cannot paint is drawn from the pixels the file
+keeps beside it, and noted.
+
+**Effects** (`lfx2`, `lmfx`) as [layer styles](graph.md): drop shadow, outer
+and inner glow, inner shadow with no distance (the inner glow's sum), inner
+bevel, colour, gradient and pattern overlay, stroke. A size or feather of `s`
+pixels is a Gaussian of sigma `s / 2` (CSS Backgrounds 3; Photoshop publishes
+none). Effects are laid as Normal, gradients mix in light with straight stops,
+a linear gradient's line is CSS Images 3's and a radial one reaches half of it.
+Noted and not applied: other blend modes, spread and choke, noise, contours,
+midpoints, soften, bevel depth and altitude, shape strokes. Noted and left out:
+satin, an inner shadow with a distance, other bevel styles, glows from the
+centre or of a gradient, noise gradients, angle, reflected and diamond ones,
+transparency stops, patterns other than 8-bit grey or RGB without alpha.
+
+**Text and smart objects** stay their pixels, and the notes say so.
 
 ## glTF
 

@@ -9,10 +9,10 @@ mod graph;
 use std::sync::Arc;
 
 use graph::*;
-use pixl_engine::graph::curve::ParamCurve;
+use pixl_engine::graph::curve::{Curve, ParamCurve};
 use pixl_engine::graph::lower::curve_from_bezier;
 use pixl_engine::graph::nodes::anim::morph_path::MorphPath;
-use pixl_engine::graph::nodes::anim::path_point::PathPoint;
+use pixl_engine::graph::nodes::anim::path_point::{PathAlong, PathPoint, PathRead};
 use pixl_engine::graph::nodes::anim::repeater_transform::RepeaterTransform;
 use pixl_engine::graph::nodes::anim::text_animator::TextAnimator;
 use pixl_engine::graph::nodes::anim::text_animator_opacity::TextAnimatorOpacity;
@@ -561,26 +561,49 @@ fn text_metrics_are_the_fonts_own_numbers() {
         width: 400.0,
         height: BoxHeight::Fixed(110.0),
     };
-    // Each line: its bytes (`None` is an empty line), its glyphs and its
-    // width. Lines stack 110 apart from y 20.
-    type Line = (Option<(usize, usize)>, (usize, usize), f32);
-    let cases: [(&str, Frame, &[Line], Option<(usize, usize)>); 5] = [
-        ("AA", point(), &[(Some((0, 2)), (0, 2), 200.0)], None),
+    // Each line: its bytes (an empty line's are at its break), its glyphs and
+    // its width. Lines stack 110 apart from y 20.
+    type Line = ((usize, usize), (usize, usize), f32);
+    let cases: [(&str, Frame, &[Line], Option<(usize, usize)>); 7] = [
+        ("AA", point(), &[((0, 2), (0, 2), 200.0)], None),
         // A trailing space is hung: not placed, not measured.
-        ("A ", point(), &[(Some((0, 1)), (0, 1), 100.0)], None),
+        ("A ", point(), &[((0, 1), (0, 1), 100.0)], None),
         (
             "AA\nB",
             point(),
-            &[(Some((0, 2)), (0, 2), 200.0), (Some((3, 4)), (2, 3), 100.0)],
+            &[((0, 2), (0, 2), 200.0), ((3, 4), (2, 3), 100.0)],
             None,
         ),
         (
             "A\n\nB",
             point(),
             &[
-                (Some((0, 1)), (0, 1), 100.0),
-                (None, (1, 1), 0.0),
-                (Some((3, 4)), (1, 2), 100.0),
+                ((0, 1), (0, 1), 100.0),
+                ((2, 2), (1, 1), 0.0),
+                ((3, 4), (1, 2), 100.0),
+            ],
+            None,
+        ),
+        // Two empty lines, one after the other, and two before any text; a
+        // return and line feed is one break.
+        (
+            "A\r\n\r\n\nB",
+            point(),
+            &[
+                ((0, 1), (0, 1), 100.0),
+                ((3, 3), (1, 1), 0.0),
+                ((5, 5), (1, 1), 0.0),
+                ((6, 7), (1, 2), 100.0),
+            ],
+            None,
+        ),
+        (
+            "\n\nB",
+            point(),
+            &[
+                ((0, 0), (0, 0), 0.0),
+                ((1, 1), (0, 0), 0.0),
+                ((2, 3), (0, 1), 100.0),
             ],
             None,
         ),
@@ -588,7 +611,7 @@ fn text_metrics_are_the_fonts_own_numbers() {
         (
             "A\nB",
             one_line_box,
-            &[(Some((0, 1)), (0, 1), 100.0), (Some((2, 3)), (1, 2), 100.0)],
+            &[((0, 1), (0, 1), 100.0), ((2, 3), (1, 2), 100.0)],
             Some((2, 3)),
         ),
     ];
@@ -603,10 +626,7 @@ fn text_metrics_are_the_fonts_own_numbers() {
         for (i, (line, (bytes, placed, width))) in got.lines.iter().zip(lines).enumerate() {
             let top = 20.0 + 110.0 * i as f32;
             widest = widest.max(*width);
-            match bytes {
-                Some((from, to)) => assert_eq!(line.text, *from..*to, "{text:?} {i}"),
-                None => assert!(line.text.is_empty(), "{text:?} {i}"),
-            }
+            assert_eq!(line.text, bytes.0..bytes.1, "{text:?} {i}");
             assert_eq!(line.placed, placed.0..placed.1, "{text:?} {i}");
             assert_eq!((line.frame, line.rtl), (0, false), "{text:?} {i}");
             let want = [10.0, top, 10.0 + width, top + 110.0];
@@ -640,5 +660,45 @@ fn text_metrics_are_the_fonts_own_numbers() {
             }
             other => panic!("{text:?}: {other:?}"),
         }
+    }
+}
+
+/// A distance along a 30, 40, 50 line and round a square: the place and its
+/// heading, and a parameter driven by it.
+#[test]
+fn path_along_reads_the_place_a_distance_along() {
+    let line = || path(vec![sub(&[[0., 0.], [30., 40.]], false, PathOp::Combine)]);
+    let read = |p: VectorPath, distance: f64, read: PathRead| {
+        let kind = NodeKind::PathAlong(PathAlong { distance, read });
+        let nodes = vec![literal(1, p), node(2, kind, &[("path", 1)])];
+        match value(nodes, 2).unwrap() {
+            Value::Scalar(v) => v,
+            other => panic!("no scalar: {other:?}"),
+        }
+    };
+    let heading = (4.0f64 / 3.0).atan().to_degrees();
+    for (distance, x, y) in [(25.0, 15.0, 20.0), (-5.0, 0.0, 0.0), (80.0, 30.0, 40.0)] {
+        near(read(line(), distance, PathRead::X), x, 1e-9);
+        near(read(line(), distance, PathRead::Y), y, 1e-9);
+        near(read(line(), distance, PathRead::Angle), heading, 1e-6);
+    }
+    // Half way down the square's right side, heading down.
+    near(read(square(10.), 15.0, PathRead::X), 10.0, 1e-9);
+    near(read(square(10.), 15.0, PathRead::Y), 5.0, 1e-9);
+    near(read(square(10.), 15.0, PathRead::Angle), 90.0, 1e-6);
+
+    let along = NodeKind::PathAlong(PathAlong {
+        distance: 25.0,
+        read: PathRead::Y,
+    });
+    let mut driven = node(3, NodeKind::Constant(Constant { value: 0.0 }), &[]);
+    driven.curves.push(ParamCurve {
+        path: "/value".into(),
+        curve: Curve::Driven(Uid(2)),
+    });
+    let nodes = vec![literal(1, line()), node(2, along, &[("path", 1)]), driven];
+    match value(nodes, 3).unwrap() {
+        Value::Scalar(v) => near(v, 20.0, 1e-9),
+        other => panic!("no scalar: {other:?}"),
     }
 }

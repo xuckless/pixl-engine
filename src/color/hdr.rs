@@ -280,7 +280,8 @@ pub(crate) fn primaries_of_space(space: &ColourSpaceRef) -> Option<[[f64; 2]; 3]
         | ColourSpaceRef::Icc(_)
         | ColourSpaceRef::AcesCct
         | ColourSpaceRef::DavinciIntermediate
-        | ColourSpaceRef::PixlLog => None,
+        | ColourSpaceRef::PixlLog
+        | ColourSpaceRef::Camera(_) => None,
     }
 }
 

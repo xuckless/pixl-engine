@@ -18,10 +18,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use pixl_engine::CameraLog;
 use pixl_engine::Curve as ToneCurve;
 use pixl_engine::frame::{
-    FrameChroma, FrameLayout, FrameSample, FrameSiting, MemoryFrame, PlaneAt, RgbOrder, RowSiting,
-    YuvMatrix, YuvPlanes,
+    Deinterlace, Field, FrameChroma, FrameFields, FrameLayout, FrameSample, FrameSiting,
+    MemoryFrame, PlanarOrder, PlaneAt, RgbOrder, RowSiting, YuvMatrix, YuvPlanes,
 };
 use pixl_engine::graph::curve::{Curve, Interp, Key, ParamCurve};
 use pixl_engine::graph::live::{LiveBrush, LiveDevice, LiveStroke};
@@ -5102,7 +5103,7 @@ fn case_grade_neighbours() -> Vec<(String, NodeKind, Inputs)> {
                 "base": {"LocalLaplacian": {"radius": 0.05, "sigma": 0.1, "spacing": 0.05}}}}),
         ),
     ];
-    let encoded = |space: &str| json!({"Encoded": {"space": space, "intent": "RelativeColorimetric", "black_point_compensation": false}});
+    let encoded = |space: serde_json::Value| json!({"Encoded": {"space": space, "intent": "RelativeColorimetric", "black_point_compensation": false}});
     let graded = |name: String, space: &serde_json::Value, op: &serde_json::Value| {
         let read = |v: serde_json::Value| {
             serde_json::from_value(v).unwrap_or_else(|e| panic!("{name}: {e}"))
@@ -5112,7 +5113,7 @@ fn case_grade_neighbours() -> Vec<(String, NodeKind, Inputs)> {
     };
     let spaces = [
         ("working", json!("LinearWorking")),
-        ("srgb", encoded("Srgb")),
+        ("srgb", encoded(json!("Srgb"))),
     ];
     let mut cases = Vec::new();
     for (name, op) in &ops {
@@ -5120,12 +5121,21 @@ fn case_grade_neighbours() -> Vec<(String, NodeKind, Inputs)> {
             cases.push(graded(format!("{name}_{at}"), space, op));
         }
     }
-    for space in [
-        "AcesCct",
-        "DavinciIntermediate",
-        "PixlLog",
-        "Rec2100Pq",
-        "Rec2100Hlg",
+    for (at, space) in [
+        ("AcesCct", json!("AcesCct")),
+        ("DavinciIntermediate", json!("DavinciIntermediate")),
+        ("PixlLog", json!("PixlLog")),
+        ("Rec2100Pq", json!("Rec2100Pq")),
+        ("Rec2100Hlg", json!("Rec2100Hlg")),
+        ("AppleLog", json!({"Camera": "AppleLog"})),
+        ("SLog3", json!({"Camera": "SLog3SGamut3"})),
+        ("VLog", json!({"Camera": "VLog"})),
+        (
+            "LogC3",
+            json!({"Camera": {"LogC3": {"exposure_index": "Ei800"}}}),
+        ),
+        ("LogC4", json!({"Camera": "LogC4"})),
+        ("CanonLog3", json!({"Camera": "CanonLog3"})),
     ] {
         for (name, op) in [
             ("tone", tone(&none, json!(null))),
@@ -5135,7 +5145,8 @@ fn case_grade_neighbours() -> Vec<(String, NodeKind, Inputs)> {
                 "chroma": {"amount": 0.2, "size": 2.0}, "response": "Midtones"}}),
             ),
         ] {
-            cases.push(graded(format!("{name}_in_{space}"), &encoded(space), &op));
+            let space = encoded(space.clone());
+            cases.push(graded(format!("{name}_in_{at}"), &space, &op));
         }
     }
     cases
@@ -7991,11 +8002,7 @@ fn a_still_read_on_the_cpu_is_uploaded_once_over_zooms() {
 /// bytes of padding to a row, so words are read at every alignment: integer
 /// codes are any bytes, float samples lie in `0..1`.
 fn memory_frame((width, height): (u32, u32), layout: FrameLayout, colour: PixelColour) -> Frame {
-    let sample = match layout {
-        FrameLayout::Rgb { sample, .. }
-        | FrameLayout::Grey { sample, .. }
-        | FrameLayout::Yuv { sample, .. } => sample,
-    };
+    let sample = layout.sample();
     let mut bytes = vec![0u8];
     let mut planes = Vec::new();
     let mut n = 0u32;
@@ -8033,6 +8040,7 @@ fn memory_frame((width, height): (u32, u32), layout: FrameLayout, colour: PixelC
             height,
             layout,
             planes,
+            fields: FrameFields::Progressive,
             colour,
         },
         bytes: Arc::new(bytes),
@@ -8062,6 +8070,12 @@ fn frame_layouts() -> Vec<(&'static str, FrameLayout, PixelColour)> {
         sample,
         range,
         matrix,
+        alpha,
+    };
+    let planar_rgb = |order, sample, range, alpha| FrameLayout::Planar {
+        order,
+        sample,
+        range,
         alpha,
     };
     let rgb = |order, sample, range, alpha| FrameLayout::Rgb {
@@ -8307,6 +8321,50 @@ fn frame_layouts() -> Vec<(&'static str, FrameLayout, PixelColour)> {
             grey(FrameSample::F32, Full),
             space(ColourSpaceRef::LinearSrgb),
         ),
+        (
+            "planar_rgb8",
+            planar_rgb(PlanarOrder::Rgb, u8s, Full, Opaque),
+            space(ColourSpaceRef::Srgb),
+        ),
+        (
+            "planar_gbr10_straight",
+            planar_rgb(PlanarOrder::Gbr, low10, Limited, Straight),
+            video(),
+        ),
+        (
+            "planar_gbr12",
+            planar_rgb(
+                PlanarOrder::Gbr,
+                FrameSample::Low { bits: 12 },
+                Full,
+                Opaque,
+            ),
+            space(ColourSpaceRef::Rec2020),
+        ),
+        (
+            "planar_rgb_f32",
+            planar_rgb(PlanarOrder::Rgb, FrameSample::F32, Full, Opaque),
+            space(ColourSpaceRef::LinearSrgb),
+        ),
+        ("r210", FrameLayout::R210 { range: Limited }, video()),
+        (
+            "y410",
+            yuv(YuvPlanes::Y410, low10, Limited, YuvMatrix::Bt2020, Straight),
+            space(ColourSpaceRef::Rec2020),
+        ),
+        (
+            "p210_slog3",
+            yuv(
+                YuvPlanes::CbCr {
+                    chroma: Yuv422 { siting: left },
+                },
+                FrameSample::High { bits: 10 },
+                Full,
+                YuvMatrix::Bt709,
+                Opaque,
+            ),
+            space(ColourSpaceRef::Camera(CameraLog::SLog3SGamut3Cine)),
+        ),
     ]
 }
 
@@ -8324,15 +8382,33 @@ fn frame_source_reads_hold_parity() {
         .map(|(name, layout, colour)| (name.to_string(), request(layout, colour)))
         .collect();
     cases.push(("nv12_region".into(), region));
+    // Each field of an interlaced frame, and the two woven.
+    let interlaced = ["bgra8_straight", "planar_gbr10_straight", "v210"];
+    for (name, layout, colour) in frame_layouts() {
+        if !interlaced.contains(&name) {
+            continue;
+        }
+        for deinterlace in [Deinterlace::First, Deinterlace::Second, Deinterlace::Weave] {
+            let mut frame = memory_frame((17, 11), layout, colour.clone());
+            if let Frame::Memory { frame, .. } = &mut frame {
+                frame.fields = FrameFields::Interlaced {
+                    first: Field::Top,
+                    deinterlace,
+                };
+            }
+            cases.push((
+                format!("{name}_{deinterlace:?}"),
+                frame_request(frame, on(&s)),
+            ));
+        }
+    }
     check_requests(cases);
 }
 
 /// The samples of a frame's bytes as numbers, codes for an integer one, and how
 /// far one of the device's may be from the CPU's.
 fn codes_of(layout: FrameLayout, bytes: &[u8]) -> (Vec<f32>, f32) {
-    let (FrameLayout::Rgb { sample, .. }
-    | FrameLayout::Grey { sample, .. }
-    | FrameLayout::Yuv { sample, .. }) = layout;
+    let sample = layout.sample();
     let halves = || {
         let all = bytes.as_chunks::<2>().0.iter();
         all.map(|b| u16::from_le_bytes(*b))
@@ -8348,9 +8424,29 @@ fn codes_of(layout: FrameLayout, bytes: &[u8]) -> (Vec<f32>, f32) {
             ..
         }
     );
+    let r210 = matches!(layout, FrameLayout::R210 { .. });
+    let y410 = matches!(
+        layout,
+        FrameLayout::Yuv {
+            planes: YuvPlanes::Y410,
+            ..
+        }
+    );
     // A float picture's bar, in codes.
     let apart = |bits: u8| (((1u32 << bits) as f32) * 1e-4).ceil();
     match sample {
+        _ if r210 => {
+            let codes =
+                words().flat_map(|w| [20, 10, 0].map(|n| ((w.swap_bytes() >> n) & 0x3ff) as f32));
+            (codes.collect(), 1.0)
+        }
+        _ if y410 => {
+            let codes = words().flat_map(|w| {
+                let colour = [0, 10, 20].map(|n| (w >> n) & 0x3ff);
+                [colour[0], colour[1], colour[2], w >> 30].map(|c| c as f32)
+            });
+            (codes.collect(), 1.0)
+        }
         _ if v210 => {
             let codes = words().flat_map(|w| [0, 10, 20].map(|n| ((w >> n) & 0x3ff) as f32));
             (codes.collect(), 1.0)
@@ -8395,6 +8491,13 @@ fn encoded_frames_are_the_cpus() {
         (sdr(SdrSpace::DisplayP3, GamutMap::Clip), noise, false),
         (sdr(SdrSpace::Rec709, GamutMap::Compress), noise, true),
         (linear_p3, Dither::None, true),
+        (
+            OutputSignal::Camera {
+                curve: CameraLog::LogC4,
+            },
+            noise,
+            true,
+        ),
     ];
     let request = |channels, layout, signal: &OutputSignal, dither, placement| {
         let source = PixelSource {
@@ -8522,6 +8625,7 @@ fn a_bt709_nv12_frame_is_the_colour_its_numbers_say() {
                     stride: 2,
                 },
             ],
+            fields: FrameFields::Progressive,
             colour: PixelColour::Space {
                 space: ColourSpaceRef::Rec709,
             },

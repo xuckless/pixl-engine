@@ -63,6 +63,7 @@ pub struct RenderReport {
     pub nodes: Vec<NodeReport>,        // evaluation order; per-node timing, rect, cache, detail
     pub checks: Vec<CheckReport>,      // sanity checks that ran
     pub transfers: Vec<Transfer>,      // CPU↔GPU moves, in order
+    pub region: Option<RegionReport>,  // with a roi: the nodes that measure what they see
 }
 ```
 
@@ -358,7 +359,7 @@ record's field is `None` and `suggest_encode` names it.
 The file-reading calls are gone. Measurements are graph nodes whose output is
 `Value::Measurement`:
 
-- **`Measure { measure: Measure }`** (image → `ImageStats`): the same
+- **`Measure { measure: Measure }`** (image, `weights`? plane → `ImageStats`): the same
   histograms, luma percentiles, clipping fractions, per-channel means,
   grey-world gains (reported, never applied), mean saturation and hue
   histogram; `AnalysisDomain::{Encoded, Linear}`, `TransparentPixels`,
@@ -367,7 +368,12 @@ The file-reading calls are gone. Measurements are graph nodes whose output is
   range the image's headroom. `at: Output` with `Encoded` takes the values a
   sink would write in the node's `signal`, before they are rounded to its
   depth: a histogram panel's. `ConvertRequest::measure` lowers to either as the
-  `measure` output, with the conversion's own signal. There are no culling measures (focus, motion structure, perceptual hash) or weighted means; see [graph.md](graph.md#not-yet).
+  `measure` output, with the conversion's own signal. A plane on port
+  `weights`, on the image's rectangle and `0..=1`, counts each pixel by its
+  weight in every statistic (`pixels_measured` is then the sum of the
+  weights; the noise estimate takes the tiles with any weight). It is refused
+  where it is zero at every measured pixel. Focus, motion blur and look-alike
+  measures are `ImageAnalysis`'s (below).
 - **`MaskMeasure { threshold, compare, boundary_tolerance, depth }`**
   (mask Plane + optional compare planes + optional depth plane →
   `MaskMeasureReport`): shape, IoU, boundary F-score and depth-edge figures on

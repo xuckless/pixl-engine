@@ -1,12 +1,19 @@
 //! A picture in a caller's memory, laid out as decoders and encoders lay
-//! theirs out: interleaved RGB in any common order, grey, or YUV (planar,
-//! two-plane or packed). A decoder's frame comes in through a `MemoryFrameRead`
+//! theirs out: RGB interleaved in any common order, planar or `r210`, grey,
+//! or YUV (planar, two-plane or packed). A decoder's frame comes in through a `MemoryFrameRead`
 //! node or a `FrameProvider`; an `EncodeFrame` node makes one for an encoder.
 //! `docs/guide/bring-your-own-codec.md` names each platform's formats in
 //! these terms.
 //!
-//! Nothing is guessed: the matrix, the range, where the chroma sits and the
-//! colour are stated. Samples are little-endian.
+//! Nothing is guessed: the matrix, the range, where the chroma sits, whether
+//! the lines are two fields and the colour are stated. Samples are
+//! little-endian, but for `r210`'s words.
+//!
+//! **Fields.** An interlaced frame's lines are two fields, taken in turn.
+//! [`Deinterlace::Weave`] takes the lines as they lie; `First` and `Second`
+//! keep one field's and make each line of the other the mean of the lines
+//! above and below it (the one there is, at an edge), on the encoded values
+//! after YUV's matrix. 4:2:0 is refused: its chroma rows lie per field.
 //!
 //! **YUV to RGB.** `R = Y + 2(1 − Kr)·Cr`, `B = Y + 2(1 − Kb)·Cb`,
 //! `G = (Y − Kr·R − Kb·B) / Kg` on the encoded values, held to `0..=1`
@@ -57,6 +64,74 @@ impl RgbOrder {
             RgbOrder::Bgra => ([2, 1, 0], Some(3)),
             RgbOrder::Argb => ([1, 2, 3], Some(0)),
             RgbOrder::Abgr => ([3, 2, 1], Some(0)),
+        }
+    }
+}
+
+/// The order of a planar RGB frame's planes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum PlanarOrder {
+    /// Red, green, blue.
+    Rgb,
+    /// Green, blue, red: FFmpeg's `gbrp`.
+    Gbr,
+}
+
+/// One of an interlaced frame's two fields, by where its first line lies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Field {
+    /// Lines 0, 2, 4 and so on.
+    Top,
+    /// Lines 1, 3, 5 and so on.
+    Bottom,
+}
+
+/// What is made of an interlaced frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Deinterlace {
+    /// The first field's lines; the others interpolated.
+    First,
+    /// The second field's lines; the others interpolated.
+    Second,
+    /// Both fields woven: every line as it lies.
+    Weave,
+}
+
+/// Whether a frame's lines are one picture or two fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub enum FrameFields {
+    /// One picture.
+    Progressive,
+    /// Two fields, line about.
+    Interlaced {
+        /// The field that is first in time.
+        first: Field,
+        /// What is made of them.
+        deinterlace: Deinterlace,
+    },
+}
+
+impl FrameFields {
+    /// The parity of the lines kept where the others are interpolated.
+    fn kept(self) -> Option<usize> {
+        match self {
+            FrameFields::Progressive => None,
+            FrameFields::Interlaced { first, deinterlace } => {
+                let first = match first {
+                    Field::Top => 0,
+                    Field::Bottom => 1,
+                };
+                match deinterlace {
+                    Deinterlace::First => Some(first),
+                    Deinterlace::Second => Some(1 - first),
+                    Deinterlace::Weave => None,
+                }
+            }
         }
     }
 }
@@ -254,6 +329,10 @@ pub enum YuvPlanes {
     },
     /// One plane of Cb Y Cr A, 4:4:4: Y416.
     Uyva,
+    /// One plane of 4:4:4 in 10 bits, a little-endian word a pixel: Cb from
+    /// bit 0, Y from 10, Cr from 20 and two bits of alpha from 30. Y410. Its
+    /// sample is `Low { bits: 10 }`.
+    Y410,
     /// One plane of 4:2:2 in 10 bits, six pixels to 16 bytes: v210. Its
     /// sample is `Low { bits: 10 }`.
     V210 {
@@ -271,7 +350,7 @@ impl YuvPlanes {
             YuvPlanes::Yuyv { siting }
             | YuvPlanes::Uyvy { siting }
             | YuvPlanes::V210 { siting } => FrameChroma::Yuv422 { siting },
-            YuvPlanes::Uyva => FrameChroma::Yuv444,
+            YuvPlanes::Uyva | YuvPlanes::Y410 => FrameChroma::Yuv444,
         }
     }
 }
@@ -292,6 +371,24 @@ pub enum FrameLayout {
         range: SignalRange,
         /// Whether there is alpha, and how it relates to the colour.
         alpha: PixelAlpha,
+    },
+    /// RGB in a plane each, in `order`, then alpha's where there is one.
+    Planar {
+        /// The order of the colour planes.
+        order: PlanarOrder,
+        /// How each sample is stored.
+        sample: FrameSample,
+        /// Which codes stand for black and white.
+        range: SignalRange,
+        /// Whether there is a fourth plane of alpha, and how it relates to
+        /// the colour.
+        alpha: PixelAlpha,
+    },
+    /// One plane of 10-bit RGB, a big-endian word a pixel: two bits unused,
+    /// then red, green and blue. `r210`.
+    R210 {
+        /// Which codes stand for black and white.
+        range: SignalRange,
     },
     /// One plane of grey.
     Grey {
@@ -350,6 +447,8 @@ pub struct MemoryFrame {
     pub layout: FrameLayout,
     /// In the layout's order.
     pub planes: Vec<PlaneAt>,
+    /// Whether the lines are two fields, and what is made of them.
+    pub fields: FrameFields,
     /// The space the RGB values are encoded in, YUV's after the matrix. SDR
     /// video is `Rec709`.
     pub colour: PixelColour,
@@ -364,25 +463,136 @@ struct Component {
     step: usize,
 }
 
-const V210_PIXELS: usize = 6;
-const V210_BYTES: usize = 16;
-/// v210 rows are 128 bytes to every 48 pixels.
-const V210_ROW: (u64, u64) = (48, 128);
-/// Where a v210 group keeps Cb Y Cr Y Cb Y … in turn: word, shift.
-const V210_AT: [(usize, u32); 12] = [
-    (0, 0),
-    (0, 10),
-    (0, 20),
-    (1, 0),
-    (1, 10),
-    (1, 20),
-    (2, 0),
-    (2, 10),
-    (2, 20),
-    (3, 0),
-    (3, 10),
-    (3, 20),
-];
+/// A packing whose codes are not whole samples: groups of `bytes` bytes, each
+/// holding `pixels` pixels.
+pub(crate) struct Packed {
+    /// As `frame_unpack` and `frame_pack` know it (0 is none).
+    kind: u32,
+    bytes: usize,
+    pixels: usize,
+    /// Where each sample of a group lies, in turn: word, shift, bits. A code
+    /// of fewer than ten bits is scaled to ten.
+    at: &'static [(usize, u32, u32)],
+    big_endian: bool,
+    /// A packed row is `.1` bytes to every `.0` pixels.
+    row: (u64, u64),
+}
+
+/// v210: Cb Y Cr Y Cb Y … three to a word; rows of 128 bytes to 48 pixels.
+static V210: Packed = Packed {
+    kind: 1,
+    bytes: 16,
+    pixels: 6,
+    at: &[
+        (0, 0, 10),
+        (0, 10, 10),
+        (0, 20, 10),
+        (1, 0, 10),
+        (1, 10, 10),
+        (1, 20, 10),
+        (2, 0, 10),
+        (2, 10, 10),
+        (2, 20, 10),
+        (3, 0, 10),
+        (3, 10, 10),
+        (3, 20, 10),
+    ],
+    big_endian: false,
+    row: (48, 128),
+};
+
+/// Y410: Cb, Y, Cr and alpha.
+static Y410: Packed = Packed {
+    kind: 2,
+    bytes: 4,
+    pixels: 1,
+    at: &[(0, 0, 10), (0, 10, 10), (0, 20, 10), (0, 30, 2)],
+    big_endian: false,
+    row: (1, 4),
+};
+
+/// `r210`: red, green and blue; rows of 256 bytes to 64 pixels.
+static R210: Packed = Packed {
+    kind: 3,
+    bytes: 4,
+    pixels: 1,
+    at: &[(0, 20, 10), (0, 10, 10), (0, 0, 10)],
+    big_endian: true,
+    row: (64, 256),
+};
+
+impl Packed {
+    /// A row as ten-bit codes in 16-bit samples, in `at`'s order.
+    fn unpack(&self, row: &[u8]) -> Vec<u8> {
+        row.chunks_exact(self.bytes)
+            .flat_map(|group| {
+                self.at.iter().flat_map(|&(word, shift, bits)| {
+                    let at = 4 * word;
+                    let w = [group[at], group[at + 1], group[at + 2], group[at + 3]];
+                    let w = match self.big_endian {
+                        true => u32::from_be_bytes(w),
+                        false => u32::from_le_bytes(w),
+                    };
+                    let top = (1u32 << bits) - 1;
+                    ((((w >> shift) & top) * (1023 / top)) as u16).to_le_bytes()
+                })
+            })
+            .collect()
+    }
+
+    /// `unpack`'s samples back into `row`, each rounded to its bits.
+    fn pack(&self, samples: &[u8], row: &mut [u8]) {
+        for (group, codes) in row
+            .chunks_exact_mut(self.bytes)
+            .zip(samples.chunks(2 * self.at.len()))
+        {
+            let mut words = [0u32; 4];
+            for (&(word, shift, bits), s) in self.at.iter().zip(codes.as_chunks::<2>().0) {
+                let step = 1023 / ((1u32 << bits) - 1);
+                let code = u32::from(u16::from_le_bytes([s[0], s[1]]));
+                words[word] |= ((code + step / 2) / step) << shift;
+            }
+            for (out, w) in group.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+                out.copy_from_slice(&match self.big_endian {
+                    true => w.to_be_bytes(),
+                    false => w.to_le_bytes(),
+                });
+            }
+        }
+    }
+}
+
+/// The lines line `y` of `h` is the mean of, the lines of parity `kept` being
+/// their own.
+fn field_lines(y: usize, h: usize, kept: usize) -> (usize, usize) {
+    if y % 2 == kept {
+        return (y, y);
+    }
+    let above = if y > 0 { y - 1 } else { y + 1 };
+    let below = if y + 1 < h { y + 1 } else { y - 1 };
+    (above, below)
+}
+
+/// `made`, its other field's lines interpolated where one field is `kept`.
+fn deinterlaced(
+    made: Vec<f32>,
+    (width, h): (usize, usize),
+    kept: Option<usize>,
+    threads: &Threads,
+) -> Vec<f32> {
+    let Some(kept) = kept else {
+        return made;
+    };
+    rows((width, h), threads, |y, line: &mut [f32]| {
+        let (above, below) = field_lines(y, h, kept);
+        let pairs = made[above * width..][..width]
+            .iter()
+            .zip(&made[below * width..][..width]);
+        for (o, (a, b)) in line.iter_mut().zip(pairs) {
+            *o = (a + b) * 0.5;
+        }
+    })
+}
 
 impl FrameLayout {
     pub(crate) fn validate(&self, field: &str) -> Result<(), PixlError> {
@@ -400,7 +610,10 @@ impl FrameLayout {
                 }
                 (sample, range)
             }
-            FrameLayout::Grey { sample, range } => (sample, range),
+            FrameLayout::Grey { sample, range } | FrameLayout::Planar { sample, range, .. } => {
+                (sample, range)
+            }
+            FrameLayout::R210 { range } => (self.sample(), range),
             FrameLayout::Yuv {
                 planes,
                 sample,
@@ -412,8 +625,10 @@ impl FrameLayout {
                     return refuse("sample", "YUV is read and written in integers");
                 }
                 match planes {
-                    YuvPlanes::V210 { .. } if sample != (FrameSample::Low { bits: 10 }) => {
-                        return refuse("sample", "v210 holds Low { bits: 10 }");
+                    YuvPlanes::V210 { .. } | YuvPlanes::Y410
+                        if sample != (FrameSample::Low { bits: 10 }) =>
+                    {
+                        return refuse("sample", "v210 and Y410 hold Low { bits: 10 }");
                     }
                     YuvPlanes::V210 { .. } | YuvPlanes::Yuyv { .. } | YuvPlanes::Uyvy { .. }
                         if alpha != PixelAlpha::None =>
@@ -426,6 +641,7 @@ impl FrameLayout {
                     | YuvPlanes::Yuyv { .. }
                     | YuvPlanes::Uyvy { .. }
                     | YuvPlanes::Uyva
+                    | YuvPlanes::Y410
                     | YuvPlanes::V210 { .. } => {}
                 }
                 (sample, range)
@@ -440,8 +656,39 @@ impl FrameLayout {
 
     pub(crate) fn alpha(&self) -> PixelAlpha {
         match self {
-            FrameLayout::Rgb { alpha, .. } | FrameLayout::Yuv { alpha, .. } => *alpha,
-            FrameLayout::Grey { .. } => PixelAlpha::None,
+            FrameLayout::Rgb { alpha, .. }
+            | FrameLayout::Planar { alpha, .. }
+            | FrameLayout::Yuv { alpha, .. } => *alpha,
+            FrameLayout::Grey { .. } | FrameLayout::R210 { .. } => PixelAlpha::None,
+        }
+    }
+
+    /// How each sample is stored; `r210`'s are ten bits.
+    pub fn sample(&self) -> FrameSample {
+        match *self {
+            FrameLayout::Rgb { sample, .. }
+            | FrameLayout::Planar { sample, .. }
+            | FrameLayout::Grey { sample, .. }
+            | FrameLayout::Yuv { sample, .. } => sample,
+            FrameLayout::R210 { .. } => FrameSample::Low { bits: 10 },
+        }
+    }
+
+    /// The layout's packing, where its codes are not whole samples.
+    fn packing_of_bits(&self) -> Option<&'static Packed> {
+        match self {
+            FrameLayout::R210 { .. } => Some(&R210),
+            FrameLayout::Yuv { planes, .. } => match planes {
+                YuvPlanes::V210 { .. } => Some(&V210),
+                YuvPlanes::Y410 => Some(&Y410),
+                YuvPlanes::Planar { .. }
+                | YuvPlanes::CbCr { .. }
+                | YuvPlanes::CrCb { .. }
+                | YuvPlanes::Yuyv { .. }
+                | YuvPlanes::Uyvy { .. }
+                | YuvPlanes::Uyva => None,
+            },
+            FrameLayout::Rgb { .. } | FrameLayout::Planar { .. } | FrameLayout::Grey { .. } => None,
         }
     }
 
@@ -461,6 +708,14 @@ impl FrameLayout {
                 )]
             }
             FrameLayout::Grey { sample, .. } => vec![plane(w, sample, h)],
+            FrameLayout::Planar { sample, alpha, .. } => {
+                let planes = if alpha == PixelAlpha::None { 3 } else { 4 };
+                vec![plane(w, sample, h); planes]
+            }
+            FrameLayout::R210 { .. } => vec![PlaneSize {
+                row_bytes: 4 * w,
+                rows: h,
+            }],
             FrameLayout::Yuv {
                 planes,
                 sample,
@@ -480,9 +735,15 @@ impl FrameLayout {
                     YuvPlanes::Yuyv { .. } | YuvPlanes::Uyvy { .. } | YuvPlanes::Uyva => {
                         return vec![plane(4 * cw, sample, h)];
                     }
+                    YuvPlanes::Y410 => {
+                        return vec![PlaneSize {
+                            row_bytes: 4 * w,
+                            rows: h,
+                        }];
+                    }
                     YuvPlanes::V210 { .. } => {
                         return vec![PlaneSize {
-                            row_bytes: w.div_ceil(V210_PIXELS as u64) * V210_BYTES as u64,
+                            row_bytes: w.div_ceil(V210.pixels as u64) * V210.bytes as u64,
                             rows: h,
                         }];
                     }
@@ -496,24 +757,18 @@ impl FrameLayout {
     }
 
     /// The planes one after another with no padding between rows (v210's rows
-    /// at its own 128-byte step), and the bytes they take: how `EncodeFrame`
-    /// writes a frame.
+    /// at its own 128-byte step, `r210`'s at 256), and the bytes they take:
+    /// how `EncodeFrame` writes a frame.
     pub fn packed(&self, width: u32, height: u32) -> (Vec<PlaneAt>, u64) {
-        let v210 = matches!(
-            self,
-            FrameLayout::Yuv {
-                planes: YuvPlanes::V210 { .. },
-                ..
-            }
-        );
+        let packed = self.packing_of_bits();
         let mut end = 0;
         let planes = self
             .plane_sizes(width, height)
             .into_iter()
             .map(|p| {
-                let stride = match v210 {
-                    true => u64::from(width).div_ceil(V210_ROW.0) * V210_ROW.1,
-                    false => p.row_bytes,
+                let stride = match packed {
+                    Some(k) => u64::from(width).div_ceil(k.row.0) * k.row.1,
+                    None => p.row_bytes,
                 };
                 let at = PlaneAt {
                     offset: end,
@@ -539,6 +794,17 @@ impl FrameLayout {
                 )
             }
             FrameLayout::Grey { .. } => (vec![at(0, 0, 1)], None),
+            FrameLayout::Planar { order, alpha, .. } => {
+                let planes = match order {
+                    PlanarOrder::Rgb => [0, 1, 2],
+                    PlanarOrder::Gbr => [2, 0, 1],
+                };
+                (
+                    planes.iter().map(|&p| at(p, 0, 1)).collect(),
+                    (alpha != PixelAlpha::None).then_some(at(3, 0, 1)),
+                )
+            }
+            FrameLayout::R210 { .. } => (vec![at(0, 0, 3), at(0, 1, 3), at(0, 2, 3)], None),
             FrameLayout::Yuv { planes, alpha, .. } => {
                 let (ycc, a) = match planes {
                     YuvPlanes::Planar { .. } => {
@@ -556,9 +822,13 @@ impl FrameLayout {
                     YuvPlanes::Uyvy { .. } | YuvPlanes::V210 { .. } => {
                         ([at(0, 1, 2), at(0, 0, 4), at(0, 2, 4)], at(0, 0, 0))
                     }
-                    YuvPlanes::Uyva => ([at(0, 1, 4), at(0, 0, 4), at(0, 2, 4)], at(0, 3, 4)),
+                    YuvPlanes::Uyva | YuvPlanes::Y410 => {
+                        ([at(0, 1, 4), at(0, 0, 4), at(0, 2, 4)], at(0, 3, 4))
+                    }
                 };
-                let fourth = alpha != PixelAlpha::None || planes == YuvPlanes::Uyva;
+                // A packing with a place for alpha writes it, stated or not.
+                let fourth = alpha != PixelAlpha::None
+                    || matches!(planes, YuvPlanes::Uyva | YuvPlanes::Y410);
                 (ycc.to_vec(), fourth.then_some(a))
             }
         }
@@ -658,48 +928,34 @@ impl Scale {
     }
 }
 
-/// A v210 row as 16-bit samples in `Uyvy` order.
-fn unpack_v210(row: &[u8]) -> Vec<u8> {
-    row.as_chunks::<V210_BYTES>()
-        .0
-        .iter()
-        .flat_map(|group| {
-            V210_AT.map(|(word, shift)| {
-                let at = 4 * word;
-                let w =
-                    u32::from_le_bytes([group[at], group[at + 1], group[at + 2], group[at + 3]]);
-                ((w >> shift) & 0x3FF) as u16
-            })
-        })
-        .flat_map(u16::to_le_bytes)
-        .collect()
-}
-
-fn pack_v210(samples: &[u8], row: &mut [u8]) {
-    for (group, six) in row
-        .as_chunks_mut::<V210_BYTES>()
-        .0
-        .iter_mut()
-        .zip(samples.chunks(2 * V210_AT.len()))
-    {
-        let mut words = [0u32; 4];
-        for ((word, shift), s) in V210_AT.iter().zip(six.as_chunks::<2>().0) {
-            words[*word] |= u32::from(u16::from_le_bytes([s[0], s[1]])) << shift;
-        }
-        for (out, w) in group.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-            out.copy_from_slice(&w.to_le_bytes());
-        }
-    }
-}
-
 impl MemoryFrame {
     /// Refused by the field: a side of 0, a layout that cannot be, a missing
-    /// plane, a stride below a row, a plane past the end of `len` bytes.
+    /// plane, a stride below a row, a plane past the end of `len` bytes, and
+    /// of an interlaced frame a height below 2 or 4:2:0.
     pub(crate) fn validate(&self, field: &str, len: Option<u64>) -> Result<(), PixlError> {
         self.layout.validate(&format!("{field}.layout"))?;
         for (name, side) in [("width", self.width), ("height", self.height)] {
             if side == 0 {
                 return Err(PixlError::invalid(&format!("{field}.{name}"), "is 0"));
+            }
+        }
+        match self.fields {
+            FrameFields::Progressive => {}
+            FrameFields::Interlaced { .. } => {
+                if self.height < 2 {
+                    return Err(PixlError::invalid(
+                        &format!("{field}.height"),
+                        "an interlaced frame has a line of each field",
+                    ));
+                }
+                if let FrameLayout::Yuv { planes, .. } = self.layout
+                    && matches!(planes.chroma(), FrameChroma::Yuv420 { .. })
+                {
+                    return Err(PixlError::invalid(
+                        &format!("{field}.fields"),
+                        "4:2:0's chroma rows lie per field, which PIXL does not place — state 4:2:2 or 4:4:4",
+                    ));
+                }
             }
         }
         let sizes = self.layout.plane_sizes(self.width, self.height);
@@ -742,11 +998,18 @@ impl MemoryFrame {
     /// frame is validated against `bytes`.
     pub(crate) fn read(&self, bytes: &[u8], threads: &Threads) -> (CallerPixels, SignalRange) {
         let sizes = self.layout.plane_sizes(self.width, self.height);
-        let row = |plane: usize, y: usize| -> &[u8] {
+        let stored = |plane: usize, y: usize| -> &[u8] {
             let at = self.planes[plane];
             let from = (at.offset + at.stride * y as u64) as usize;
             &bytes[from..from + sizes[plane].row_bytes as usize]
         };
+        // A row as whole samples.
+        let packed = self.layout.packing_of_bits();
+        let row = |plane: usize, y: usize| match packed {
+            Some(k) => Cow::Owned(k.unpack(stored(plane, y))),
+            None => Cow::Borrowed(stored(plane, y)),
+        };
+        let kept = self.fields.kept();
         let (colour, fourth) = self.layout.components();
         let fourth = fourth.filter(|_| self.layout.alpha() != PixelAlpha::None);
         let parts: Vec<Component> = colour.iter().copied().chain(fourth).collect();
@@ -757,16 +1020,21 @@ impl MemoryFrame {
             sample.code(row, (c.first + x * c.step) * sample.bytes())
         };
         let (samples, range) = match self.layout {
-            FrameLayout::Rgb { sample, range, .. } | FrameLayout::Grey { sample, range } => {
+            FrameLayout::Rgb { range, .. }
+            | FrameLayout::Planar { range, .. }
+            | FrameLayout::R210 { range }
+            | FrameLayout::Grey { range, .. } => {
+                let sample = self.layout.sample();
                 let each = |y: usize, put: &mut dyn FnMut(usize, usize, f32)| {
                     for (c, part) in parts.iter().enumerate() {
                         let row = row(part.plane, y);
                         for x in 0..w {
-                            put(x * n + c, c, code(sample, row, *part, x));
+                            put(x * n + c, c, code(sample, &row, *part, x));
                         }
                     }
                 };
-                match sample.bits() {
+                // A line interpolated is a mean, which is not rounded to a code.
+                match sample.bits().filter(|_| kept.is_none()) {
                     Some(8) => (
                         PixelSamples::U8(rows(shape, threads, |y, line| {
                             each(y, &mut |at, _, v| line[at] = v as u8);
@@ -782,13 +1050,13 @@ impl MemoryFrame {
                     Some(_) | None => {
                         let scale = Scale::of(sample, range, false);
                         let alpha = Scale::of(sample, SignalRange::Full, false);
+                        let made = rows(shape, threads, |y, line: &mut [f32]| {
+                            each(y, &mut |at, c, v| {
+                                line[at] = if c < colour.len() { scale } else { alpha }.value(v);
+                            });
+                        });
                         (
-                            PixelSamples::F32(rows(shape, threads, |y, line| {
-                                each(y, &mut |at, c, v| {
-                                    line[at] =
-                                        if c < colour.len() { scale } else { alpha }.value(v);
-                                });
-                            })),
+                            PixelSamples::F32(deinterlaced(made, shape, kept, threads)),
                             SignalRange::Full,
                         )
                     }
@@ -801,15 +1069,6 @@ impl MemoryFrame {
                 matrix,
                 ..
             } => {
-                let row = |plane: usize, y: usize| match planes {
-                    YuvPlanes::V210 { .. } => Cow::Owned(unpack_v210(row(plane, y))),
-                    YuvPlanes::Planar { .. }
-                    | YuvPlanes::CbCr { .. }
-                    | YuvPlanes::CrCb { .. }
-                    | YuvPlanes::Yuyv { .. }
-                    | YuvPlanes::Uyvy { .. }
-                    | YuvPlanes::Uyva => Cow::Borrowed(row(plane, y)),
-                };
                 let chroma = planes.chroma();
                 let (cw, ch) = chroma_size(chroma, w as u64, h as u64);
                 let (cw, ch) = (cw as usize, ch as usize);
@@ -850,7 +1109,10 @@ impl MemoryFrame {
                         }
                     }
                 });
-                (PixelSamples::F32(made), SignalRange::Full)
+                (
+                    PixelSamples::F32(deinterlaced(made, shape, kept, threads)),
+                    SignalRange::Full,
+                )
             }
         };
         (
@@ -870,8 +1132,12 @@ impl MemoryFrame {
 pub(crate) struct Unpacking {
     /// [`FrameSample::words`].
     pub sample: [u32; 3],
-    /// v210's three codes to a word.
-    pub v210: bool,
+    /// [`Packed::kind`]: 0 whole samples, 1 v210, 2 Y410, 3 r210.
+    pub packed: u32,
+    /// The picture's lines, and 0 to take them as they lie, else 1 more than
+    /// the parity of the lines kept while the others are interpolated.
+    pub height: u32,
+    pub field: u32,
     /// Colour samples a pixel, 1 or 3.
     pub channels: u8,
     /// `[offset, stride]` in bytes and `[first, step]` in samples, for R, G,
@@ -939,7 +1205,9 @@ impl Unpacking {
         let alpha = Scale::of(sample, SignalRange::Full, false);
         Unpacking {
             sample: sample.words(),
-            v210: false,
+            packed: 0,
+            height,
+            field: 0,
             channels: colour,
             planes,
             weights: None,
@@ -958,8 +1226,14 @@ impl MemoryFrame {
     pub(crate) fn unpacking(&self) -> Unpacking {
         let (_, fourth) = self.layout.components();
         let fourth = fourth.filter(|_| self.layout.alpha() != PixelAlpha::None);
-        self.layout
-            .unpacking((self.width, self.height), &self.planes, fourth)
+        let mut to = self
+            .layout
+            .unpacking((self.width, self.height), &self.planes, fourth);
+        if let Some(kept) = self.fields.kept() {
+            to.field = 1 + kept as u32;
+            to.integers = false;
+        }
+        to
     }
 }
 
@@ -994,9 +1268,10 @@ impl FrameLayout {
             }
         }
         let (sample, range, yuv) = match *self {
-            FrameLayout::Rgb { sample, range, .. } | FrameLayout::Grey { sample, range } => {
-                (sample, range, None)
-            }
+            FrameLayout::Rgb { range, .. }
+            | FrameLayout::Planar { range, .. }
+            | FrameLayout::R210 { range }
+            | FrameLayout::Grey { range, .. } => (self.sample(), range, None),
             FrameLayout::Yuv {
                 planes,
                 sample,
@@ -1013,7 +1288,9 @@ impl FrameLayout {
         let (cw, ch) = chroma_size(chroma, u64::from(width), u64::from(height));
         Unpacking {
             sample: sample.words(),
-            v210: matches!(yuv, Some((YuvPlanes::V210 { .. }, _))),
+            packed: self.packing_of_bits().map_or(0, |k| k.kind),
+            height,
+            field: 0,
             channels: colour.len() as u8,
             planes,
             weights: yuv.map(|(_, (kr, kb))| [kr, kb]),
@@ -1039,9 +1316,7 @@ impl FrameLayout {
         let (planes, bytes) = self.packed(width, height);
         let (_, fourth) = self.components();
         let to = self.unpacking((width, height), &planes, fourth);
-        let (FrameLayout::Rgb { sample, .. }
-        | FrameLayout::Grey { sample, .. }
-        | FrameLayout::Yuv { sample, .. }) = *self;
+        let sample = self.sample();
         Packing {
             to,
             top: sample.bits().map(|bits| ((1u32 << bits) - 1) as f32),
@@ -1093,7 +1368,9 @@ impl Encoded<'_> {
     ) -> Result<Vec<u8>, PixlError> {
         layout.validate("layout")?;
         let (sample, range, yuv) = match *layout {
-            FrameLayout::Rgb { sample, range, .. } => (sample, range, None),
+            FrameLayout::Rgb { range, .. }
+            | FrameLayout::Planar { range, .. }
+            | FrameLayout::R210 { range } => (layout.sample(), range, None),
             FrameLayout::Grey { sample, range } => {
                 if self.channels != 1 {
                     return Err(PixlError::invalid(
@@ -1134,6 +1411,7 @@ impl Encoded<'_> {
         let mut out = vec![0u8; len as usize];
         let mut rest = out.as_mut_slice();
         let size = sample.bytes();
+        let packed = layout.packing_of_bits();
         for (p, (at, plane)) in planes.iter().zip(&sizes).enumerate() {
             let (bytes, after) = rest.split_at_mut((at.stride * plane.rows) as usize);
             rest = after;
@@ -1143,12 +1421,12 @@ impl Encoded<'_> {
                 for (y, line) in run.chunks_exact_mut(stride).enumerate() {
                     let y = first + y;
                     let mut unpacked = Vec::new();
-                    let v210 = matches!(yuv, Some((YuvPlanes::V210 { .. }, _)));
-                    let row: &mut [u8] = if v210 {
-                        unpacked.resize(w.div_ceil(V210_PIXELS) * V210_AT.len() * size, 0);
-                        &mut unpacked
-                    } else {
-                        &mut *line
+                    let row: &mut [u8] = match packed {
+                        Some(k) => {
+                            unpacked.resize(w.div_ceil(k.pixels) * k.at.len() * size, 0);
+                            &mut unpacked
+                        }
+                        None => &mut *line,
                     };
                     let per_row = row.len() / size;
                     for (c, part) in colour
@@ -1199,8 +1477,8 @@ impl Encoded<'_> {
                             sample.store(row, at, scale.code(v, 0.0));
                         }
                     }
-                    if v210 {
-                        pack_v210(&unpacked, line);
+                    if let Some(k) = packed {
+                        k.pack(&unpacked, line);
                     }
                 }
             });
@@ -1256,6 +1534,7 @@ mod tests {
             height: size.1,
             layout,
             planes: layout.packed(size.0, size.1).0,
+            fields: FrameFields::Progressive,
             colour: PixelColour::Space {
                 space: ColourSpaceRef::Rec709,
             },
@@ -1399,6 +1678,7 @@ mod tests {
                     ten,
                 ),
                 (YuvPlanes::Uyva, p010),
+                (YuvPlanes::Y410, ten),
             ],
         ];
         for group in groups {
@@ -1483,6 +1763,115 @@ mod tests {
         }
     }
 
+    /// The bytes each layout's definition gives, written by hand.
+    #[test]
+    fn packed_and_planar_bytes_are_their_definitions() {
+        // Codes 0x3FF, 0 and 0x155 as red, green, blue.
+        let rgb = [1.0, 0.0, 341.0 / 1023.0];
+        let r210 = FrameLayout::R210 {
+            range: SignalRange::Full,
+        };
+        // Big-endian 00 | 1111111111 | 0000000000 | 0101010101, its row
+        // filled to 256 bytes.
+        let bytes = write((1, 1), &rgb, &r210);
+        assert_eq!(bytes[..4], [0x3F, 0xF0, 0x01, 0x55]);
+        assert_eq!(bytes.len(), 256);
+        assert!(bytes[4..].iter().all(|&b| b == 0));
+        assert_eq!(floats(&memory((1, 1), r210), &bytes), rgb);
+
+        // Y410 full range: white is Y 1023, Cb and Cr 512, alpha 3.
+        let y410 = yuv(
+            YuvPlanes::Y410,
+            FrameSample::Low { bits: 10 },
+            SignalRange::Full,
+            YuvMatrix::Bt709,
+        );
+        let word: u32 = 512 | 1023 << 10 | 512 << 20 | 3 << 30;
+        assert_eq!(write((1, 1), &[1.0; 3], &y410), word.to_le_bytes());
+        // Alpha's two bits are thirds.
+        let with_alpha = FrameLayout::Yuv {
+            planes: YuvPlanes::Y410,
+            sample: FrameSample::Low { bits: 10 },
+            range: SignalRange::Full,
+            matrix: YuvMatrix::Bt709,
+            alpha: PixelAlpha::Straight,
+        };
+        let word: u32 = 512 | 512 << 20 | 2 << 30;
+        let read = floats(&memory((1, 1), with_alpha), &word.to_le_bytes());
+        assert_eq!(read[3], 682.0 / 1023.0);
+
+        // Planes one after another, in the stated order, alpha last.
+        for (order, want) in [
+            (PlanarOrder::Rgb, [10u8, 11, 20, 21, 30, 31, 40, 41]),
+            (PlanarOrder::Gbr, [20, 21, 30, 31, 10, 11, 40, 41]),
+        ] {
+            let layout = FrameLayout::Planar {
+                order,
+                sample: FrameSample::U8,
+                range: SignalRange::Full,
+                alpha: PixelAlpha::Straight,
+            };
+            let colour: Vec<f32> = [10.0, 20.0, 30.0, 11.0, 21.0, 31.0]
+                .map(|v| v / 255.0)
+                .to_vec();
+            let made = Encoded {
+                alpha: Some(&[40.0 / 255.0, 41.0 / 255.0]),
+                ..encoded((2, 1), &colour)
+            }
+            .write(&layout, Dither::None, &ONE)
+            .unwrap();
+            assert_eq!(made, want, "{order:?}");
+            let (pixels, _) = memory((2, 1), layout).read(&made, &ONE);
+            assert_eq!(
+                pixels.samples,
+                PixelSamples::U8(vec![10, 20, 30, 40, 11, 21, 31, 41]),
+                "{order:?}"
+            );
+        }
+    }
+
+    /// Three lines of grey, 10, 20 and 50: one field's are kept and the other
+    /// line of each is the mean of those about it.
+    #[test]
+    fn a_field_kept_has_the_others_interpolated() {
+        let grey = FrameLayout::Grey {
+            sample: FrameSample::U8,
+            range: SignalRange::Full,
+        };
+        let codes = [10u8, 20, 50];
+        let read = |first, deinterlace| {
+            let frame = MemoryFrame {
+                fields: FrameFields::Interlaced { first, deinterlace },
+                ..memory((1, 3), grey)
+            };
+            frame.validate("frame", Some(3)).unwrap();
+            frame.read(&codes, &ONE).0.samples
+        };
+        let floats = |v: [u8; 3]| PixelSamples::F32(v.map(|v| f32::from(v) / 255.0).to_vec());
+        let (top, bottom) = (floats([10, 30, 50]), floats([20, 20, 20]));
+        for (first, deinterlace, want) in [
+            (Field::Top, Deinterlace::First, &top),
+            (Field::Top, Deinterlace::Second, &bottom),
+            (Field::Bottom, Deinterlace::First, &bottom),
+            (Field::Bottom, Deinterlace::Second, &top),
+            (
+                Field::Top,
+                Deinterlace::Weave,
+                &PixelSamples::U8(codes.to_vec()),
+            ),
+        ] {
+            let got = read(first, deinterlace);
+            match (&got, want) {
+                (PixelSamples::F32(a), PixelSamples::F32(b)) => {
+                    for (a, b) in a.iter().zip(b) {
+                        assert!((a - b).abs() < 1e-6, "{first:?} {deinterlace:?}: {got:?}");
+                    }
+                }
+                _ => assert_eq!(&got, want, "{first:?} {deinterlace:?}"),
+            }
+        }
+    }
+
     #[test]
     fn a_frame_that_cannot_be_is_refused_by_field() {
         let layout = yuv(
@@ -1506,7 +1895,17 @@ mod tests {
             )
         };
         good.validate("frame", Some(24)).unwrap();
+        let interlaced = FrameFields::Interlaced {
+            first: Field::Top,
+            deinterlace: Deinterlace::Weave,
+        };
         for (frame, len, field) in [
+            (with(&|f| f.fields = interlaced), 24, "frame.fields"),
+            (
+                with(&|f| (f.fields, f.height) = (interlaced, 1)),
+                24,
+                "frame.height",
+            ),
             (with(&|f| f.width = 0), 24, "frame.width"),
             (with(&|f| f.height = 0), 24, "frame.height"),
             (with(&|f| f.planes.truncate(1)), 24, "frame.planes"),

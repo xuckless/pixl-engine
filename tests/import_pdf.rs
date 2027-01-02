@@ -1,16 +1,19 @@
 //! Import through the public API: small files written here, whose pixels
 //! follow from what they say. Every picture is 20 × 20.
 
+#[path = "common/font.rs"]
+mod font;
 #[path = "common/import.rs"]
 mod import;
 
 use import::{alpha, picture};
 use pixl_engine::graph::lower::pdf::{
-    DeviceCmyk, PageBox, PageSelection, PdfImportReport, PdfImportRequest, PdfOverprint,
+    DeviceCmyk, PageBox, PageSelection, PdfAnnotations, PdfFieldKind, PdfFieldValue, PdfFontAsked,
+    PdfFontFile, PdfGlyphsBy, PdfImportReport, PdfImportRequest, PdfLayers, PdfOverprint,
     graph_from_pdf,
 };
 use pixl_engine::graph::{ImageValue, Resources, Uid};
-use pixl_engine::{Resampler, Source, Time};
+use pixl_engine::{FontFormat, Resampler, Source, Time};
 use std::sync::Arc;
 
 /// A 20 × 20 page whose resources are `resources` and whose content is
@@ -40,6 +43,8 @@ fn stream(n: u32, dict: &str, data: &str) -> String {
 fn request(pdf: Vec<u8>) -> PdfImportRequest {
     PdfImportRequest {
         source: Source::Bytes(pdf),
+        password: None,
+        layers: PdfLayers::FileDefault,
         threads: 2,
         limits: None,
         cancel: None,
@@ -50,6 +55,9 @@ fn request(pdf: Vec<u8>) -> PdfImportRequest {
         overprint: PdfOverprint::Multiply,
         resampler: Resampler::Bilinear,
         max_paint_operations: 1000,
+        annotations: PdfAnnotations::Leave,
+        cmaps: Default::default(),
+        fonts: Default::default(),
     }
 }
 
@@ -960,4 +968,301 @@ fn a_pdf_page_turns_and_scales() {
         .replace("/MediaBox[0 0 20 20]", "/MediaBox[0 0 10 10]/UserUnit 2");
     let i = drawn(pdf.into_bytes());
     assert_eq!((alpha(&i, 2, 17), alpha(&i, 8, 17)), (1.0, 0.0));
+}
+
+/// A page of optional content: group 10 "A" is on, group 11 "B" (named in
+/// UTF-16) off.
+fn layered(resources: &str, content: &str, objects: &[String]) -> Vec<u8> {
+    let mut all = vec![
+        "1 0 obj <</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[10 0 R 11 0 R]/D<</OFF[11 0 R]>>>>>> endobj\n".to_string(),
+        "10 0 obj <</Type/OCG/Name(A)>> endobj\n".to_string(),
+        "11 0 obj <</Type/OCG/Name<FEFF0042>>> endobj\n".to_string(),
+    ];
+    all.extend_from_slice(objects);
+    page(resources, content, &all)
+}
+
+fn switched(pdf: &[u8], layers: &PdfLayers) -> PdfImportReport {
+    let mut r = request(pdf.to_vec());
+    r.layers = layers.clone();
+    graph_from_pdf(r, Uid(1)).unwrap()
+}
+
+/// A layer that is off paints nothing, but its state and its clip stay.
+#[test]
+fn a_pdf_layer_is_switched_as_stated() {
+    let pdf = layered(
+        "/Properties<</a 10 0 R/b 11 0 R>>",
+        "/OC /a BDC 0 0 10 10 re f EMC \
+         /OC /b BDC 10 0 10 10 re f EMC \
+         /OC /b BDC 1 0 0 rg EMC 0 10 10 10 re f \
+         q /OC /b BDC 10 10 5 10 re W n EMC 10 10 10 10 re f Q",
+        &[],
+    );
+    // Alpha at (5, 15), (15, 15), (5, 5), (12, 5) and (17, 5).
+    for (stated, want) in [
+        (PdfLayers::FileDefault, [1.0, 0.0, 1.0, 1.0, 0.0]),
+        (PdfLayers::On(vec![10, 11]), [1.0, 1.0, 1.0, 1.0, 0.0]),
+        (PdfLayers::On(vec![11]), [0.0, 1.0, 1.0, 1.0, 0.0]),
+        (PdfLayers::On(vec![]), [0.0, 0.0, 1.0, 1.0, 0.0]),
+    ] {
+        let report = switched(&pdf, &stated);
+        let on = |id: u32| match &stated {
+            PdfLayers::FileDefault => id == 10,
+            PdfLayers::On(ids) => ids.contains(&id),
+        };
+        let listed: Vec<(u32, &str, bool)> = report
+            .layers
+            .iter()
+            .map(|l| (l.id, l.name.as_str(), l.on))
+            .collect();
+        assert_eq!(listed, [(10, "A", on(10)), (11, "B", on(11))]);
+        let i = rendered(report);
+        let got = [(5, 15), (15, 15), (5, 5), (12, 5), (17, 5)].map(|(x, y)| alpha(&i, x, y));
+        assert_eq!(got, want, "{stated:?}");
+    }
+    let mut r = request(pdf);
+    r.layers = PdfLayers::On(vec![12]);
+    let e = graph_from_pdf(r, Uid(1)).unwrap_err().to_string();
+    assert!(e.contains("layers"), "{e}");
+}
+
+/// Each membership policy and a visibility expression by its own truth table
+/// (10 on, 11 off), and a form whose `/OC` is off.
+#[test]
+fn a_pdf_membership_shows_by_its_policy() {
+    let member = |n: u32, body: &str| format!("{n} 0 obj <</Type/OCMD{body}>> endobj\n");
+    let both = "/OCGs[10 0 R 11 0 R]";
+    let mut objects = vec![
+        member(12, &format!("{both}/P/AnyOn")),
+        member(13, &format!("{both}/P/AllOn")),
+        member(14, &format!("{both}/P/AnyOff")),
+        member(15, &format!("{both}/P/AllOff")),
+        member(16, "/VE[/And 10 0 R[/Not 11 0 R]]/OCGs 11 0 R/P/AllOn"),
+        stream(
+            17,
+            "/Type/XObject/Subtype/Form/BBox[0 0 20 20]/OC 11 0 R",
+            "15 0 5 20 re f",
+        ),
+    ];
+    // Columns 3 wide, one for each dictionary.
+    let content: String = (0..5)
+        .map(|k| format!("/OC /m{k} BDC {} 0 3 20 re f EMC ", 3 * k))
+        .collect::<String>()
+        + "/F Do";
+    let names: String = (0..5).map(|k| format!("/m{k} {} 0 R", 12 + k)).collect();
+    let resources = format!("/Properties<<{names}>>/XObject<</F 17 0 R>>");
+    let pdf = layered(&resources, &content, &objects);
+    for (stated, want) in [
+        (PdfLayers::FileDefault, [1.0, 0.0, 1.0, 0.0, 1.0, 0.0]),
+        (PdfLayers::On(vec![10, 11]), [1.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+        (PdfLayers::On(vec![]), [0.0, 0.0, 1.0, 1.0, 0.0, 0.0]),
+    ] {
+        let i = rendered(switched(&pdf, &stated));
+        let got = [1, 4, 7, 10, 13, 17].map(|x| alpha(&i, x, 10));
+        assert_eq!(got, want, "{stated:?}");
+    }
+    // An expression that names itself is refused, not followed.
+    objects[4] = "16 0 obj <</Type/OCMD/VE 18 0 R>> endobj\n18 0 obj [/Not 18 0 R] endobj\n".into();
+    let mut r = request(layered(&resources, &content, &objects));
+    r.layers = PdfLayers::FileDefault;
+    let e = graph_from_pdf(r, Uid(1)).unwrap_err().to_string();
+    assert!(e.contains("visibility expression"), "{e}");
+}
+/// `page` with `entries` added to its page dictionary.
+fn with_page(entries: &str, objects: &[String]) -> Vec<u8> {
+    let bare = String::from_utf8(page("", "", objects)).unwrap();
+    let with = format!("/MediaBox[0 0 20 20]{entries}");
+    bare.replace("/MediaBox[0 0 20 20]", &with).into_bytes()
+}
+
+fn dictionary(n: u32, entries: &str) -> String {
+    format!("{n} 0 obj <<{entries}>> endobj\n")
+}
+
+/// An appearance's `BBox` under its `Matrix` is laid on the annotation's
+/// `Rect` (§12.5.5): the box [0 10]², turned a quarter, fills [-10 0] × [0 10]
+/// and is stretched to [2 18] × [2 10], so its left half is the bottom half of
+/// the rectangle, y 2 to 6 from the page's foot.
+#[test]
+fn a_pdf_annotation_is_drawn_from_its_appearance() {
+    let form = "/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Matrix[0 1 -1 0 0 0]";
+    let objects = [stream(10, form, "0 0 5 10 re f"), stream(11, form, "")];
+    let annot = |more: &str| format!("/Annots[<</Subtype/Stamp/Rect[2 2 18 10]{more}>>]");
+    for (more, painted, why) in [
+        ("/AP<</N 10 0 R>>", true, None),
+        ("/AP<</N<</On 10 0 R/Off 11 0 R>>>>/AS/On", true, None),
+        ("/AP<</N<</On 10 0 R/Off 11 0 R>>>>/AS/Off", false, None),
+        ("/AP<</N 10 0 R>>/F 2", false, Some("hidden")),
+        ("/AP<</N 10 0 R>>/F 32", false, Some("hidden")),
+        (
+            "/AP<</N<</On 10 0 R>>>>/AS/Off",
+            false,
+            Some("for its state"),
+        ),
+        ("", false, Some("no appearance")),
+    ] {
+        let mut asked = request(with_page(&annot(more), &objects));
+        asked.annotations = PdfAnnotations::Draw;
+        let report = graph_from_pdf(asked, Uid(1)).unwrap();
+        let skipped = report.pages[0].skipped.join("; ");
+        match why {
+            Some(why) => assert!(skipped.contains(why), "{more}: {skipped}"),
+            None => assert_eq!(skipped, "", "{more}"),
+        }
+        let i = rendered(report);
+        let want = if painted { 1.0 } else { 0.0 };
+        // Inside the painted half, and in the rectangle above it.
+        assert_eq!(
+            (alpha(&i, 10, 15), alpha(&i, 10, 11)),
+            (want, 0.0),
+            "{more}"
+        );
+    }
+    let left = imported(with_page(&annot("/AP<</N 10 0 R>>"), &objects));
+    assert!(left.pages[0].skipped[0].contains("/Annots"));
+    assert_eq!(alpha(&rendered(left), 10, 15), 0.0);
+}
+
+/// Field names join from the root; type and value are inherited; text is
+/// UTF-16BE by its mark, else PDFDocEncoding.
+#[test]
+fn a_pdf_form_reports_its_fields() {
+    let objects = [
+        dictionary(10, "/T(a)/FT/Tx/Kids[11 0 R 12 0 R]"),
+        dictionary(11, "/T(b)/V(\\376\\377\\000H\\000i)"),
+        dictionary(12, "/T(c)/FT/Btn/V/Yes"),
+        dictionary(13, "/T(d)/FT/Ch/V[(x)(\\200)]"),
+        dictionary(14, "/T(e)/FT/Sig/V<<>>/Kids[15 0 R]"),
+        dictionary(15, "/Subtype/Widget"),
+        dictionary(16, "/T(f)/FT/Tx"),
+    ];
+    let pdf = String::from_utf8(page("", "", &objects)).unwrap().replace(
+        "/Type/Catalog",
+        "/Type/Catalog/AcroForm<</Fields[10 0 R 13 0 R 14 0 R 16 0 R]>>",
+    );
+    let report = imported(pdf.into_bytes());
+    let got: Vec<_> = report
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), f.kind, f.value.clone()))
+        .collect();
+    use PdfFieldKind::{Button, Choice, Signature, Text};
+    let list = vec!["x".to_string(), "\u{2022}".to_string()];
+    assert_eq!(
+        got,
+        [
+            ("a.b", Text, PdfFieldValue::Text("Hi".into())),
+            ("a.c", Button, PdfFieldValue::Name("Yes".into())),
+            ("d", Choice, PdfFieldValue::List(list)),
+            ("e", Signature, PdfFieldValue::Signed),
+            ("f", Text, PdfFieldValue::Unstated),
+        ]
+    );
+}
+
+/// The test font: "A" is a square 0.8 em a side, its left edge
+/// 0.1 em from the origin, on the baseline; it advances 1 em.
+fn supplied(glyphs_by: PdfGlyphsBy) -> PdfFontFile {
+    PdfFontFile {
+        bytes: font::spaced_font(),
+        format: FontFormat::OpenType,
+        index: 0,
+        glyphs_by,
+    }
+}
+
+/// A font the file does not carry is the one stated under its name, and the
+/// name is reported either way. With no widths in the file, the font's.
+#[test]
+fn a_pdf_font_it_does_not_carry_is_the_one_stated() {
+    let pdf = page(
+        "/Font<</F<</Type/Font/Subtype/TrueType/BaseFont/Plain>>>>",
+        "BT /F 10 Tf 2 2 Td (AA) Tj ET",
+        &[],
+    );
+    let asked = |supplied| {
+        vec![PdfFontAsked {
+            name: "Plain".into(),
+            supplied,
+        }]
+    };
+    let bare = imported(pdf.clone());
+    assert_eq!(bare.fonts_asked, asked(false));
+    assert!(bare.pages[0].skipped[0].contains("`Plain`"));
+
+    let mut stated = request(pdf);
+    stated
+        .fonts
+        .insert("Plain".into(), supplied(PdfGlyphsBy::Unicode));
+    let report = graph_from_pdf(stated, Uid(1)).unwrap();
+    assert_eq!(report.fonts_asked, asked(true));
+    assert_eq!(report.pages[0].skipped, Vec::<String>::new());
+    let i = rendered(report);
+    // Squares from x 3 to 11 and from 13 on, y 2 to 10 from the foot.
+    for (x, y, want) in [(7, 14, 1.0), (15, 14, 1.0), (12, 14, 0.0), (7, 8, 0.0)] {
+        assert_eq!(alpha(&i, x, y), want, "({x}, {y})");
+    }
+}
+
+/// Composite fonts under named CMaps and `/ToUnicode`. Down the page, a glyph
+/// hangs from the pen by half its width and 0.88 em, and the pen falls 1 em
+/// (`DW2` [880 -1000]).
+#[test]
+fn a_pdf_composite_font_reads_named_cmaps() {
+    let across: &[u8] = b"1 begincodespacerange <0000> <FFFF> endcodespacerange
+        1 begincidrange <0041> <0042> 900 endcidrange";
+    let down: &[u8] = b"/UniJIS-UTF16-H usecmap /WMode 1 def";
+    let to_unicode = stream(10, "", "1 beginbfchar <0001> <0041> endbfchar");
+    for (encoding, extra, content, inked, bare) in [
+        (
+            "UniJIS-UTF16-H",
+            "",
+            "BT /F 10 Tf 2 2 Td <0041> Tj ET",
+            [(7, 14), (7, 14)],
+            (7, 8),
+        ),
+        (
+            "Identity-H",
+            "/ToUnicode 10 0 R",
+            "BT /F 10 Tf 2 2 Td <0001> Tj ET",
+            [(7, 14), (7, 14)],
+            (7, 8),
+        ),
+        (
+            "UniJIS-UTF16-V",
+            "",
+            "BT /F 10 Tf 10 18 Td <00410041> Tj ET",
+            // y 9.2 to 17.2, and from -0.8 to 7.2.
+            [(10, 6), (10, 16)],
+            (10, 11),
+        ),
+    ] {
+        let font = format!(
+            "/Font<</F<</Type/Font/Subtype/Type0/BaseFont/Mincho/Encoding/{encoding}{extra}/DescendantFonts[<<>>]>>>>"
+        );
+        let mut asked = request(page(&font, content, std::slice::from_ref(&to_unicode)));
+        asked.cmaps = [
+            ("UniJIS-UTF16-H".to_string(), across.to_vec()),
+            ("UniJIS-UTF16-V".to_string(), down.to_vec()),
+        ]
+        .into();
+        asked
+            .fonts
+            .insert("Mincho".into(), supplied(PdfGlyphsBy::Unicode));
+        let report = graph_from_pdf(asked, Uid(1)).unwrap();
+        assert_eq!(report.pages[0].skipped, Vec::<String>::new(), "{encoding}");
+        let i = rendered(report);
+        for (x, y) in inked {
+            assert_eq!(alpha(&i, x, y), 1.0, "{encoding} ({x}, {y})");
+        }
+        assert_eq!(alpha(&i, bare.0, bare.1), 0.0, "{encoding}");
+    }
+    let unnamed = imported(page(
+        "/Font<</F<</Type/Font/Subtype/Type0/Encoding/UniGB-UTF16-H/DescendantFonts[<<>>]>>>>",
+        "BT /F 10 Tf <0041> Tj ET",
+        &[],
+    ));
+    let skipped = unnamed.pages[0].skipped.join("; ");
+    assert!(skipped.contains("UniGB-UTF16-H"), "{skipped}");
 }

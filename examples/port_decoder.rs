@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pixl_engine::frame::{
-    FrameChroma, FrameLayout, FrameSample, FrameSiting, MemoryFrame, PlaneAt, RgbOrder, YuvMatrix,
-    YuvPlanes,
+    FrameChroma, FrameFields, FrameLayout, FrameSample, FrameSiting, MemoryFrame, PlaneAt,
+    RgbOrder, YuvMatrix, YuvPlanes,
 };
 use pixl_engine::graph::nodes::memory_frame::EncodeFrame;
 use pixl_engine::graph::nodes::pipeline::encode_file::{OutputSignal, SdrSignal, SdrSpace};
@@ -95,6 +95,7 @@ fn described(start: u64) -> MemoryFrame {
             alpha: PixelAlpha::None,
         },
         planes: vec![plane(0, w), plane(luma, w / 2), plane(luma + chroma, w / 2)],
+        fields: FrameFields::Progressive,
         colour: PixelColour::Space {
             space: ColourSpaceRef::Rec709,
         },

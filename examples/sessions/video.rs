@@ -241,6 +241,7 @@ fn jpegs([width, height]: [u32; 2]) -> Res<Jpegs> {
             height,
             layout,
             planes: layout.packed(width, height).0,
+            fields: FrameFields::Progressive,
             colour: PixelColour::Space {
                 space: ColourSpaceRef::Srgb,
             },

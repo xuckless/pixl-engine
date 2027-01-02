@@ -1,5 +1,5 @@
-//! `AlignTranslation`, `MergeHdr` and `FocusStack` over drawn pictures. The
-//! kernels' own values are in `src/multi.rs`.
+//! `AlignTranslation`, `MergeHdr`, `FocusStack` and `FrameUse` over drawn
+//! pictures. The kernels' own values are in `src/multi.rs`.
 
 #[path = "common/graph.rs"]
 mod graph;
@@ -9,6 +9,7 @@ use std::sync::Arc;
 use graph::*;
 use pixl_engine::graph::nodes::multi::align_translation::AlignTranslation;
 use pixl_engine::graph::nodes::multi::focus_stack::FocusStack;
+use pixl_engine::graph::nodes::multi::frame_use::{FrameUse, StackedBy};
 use pixl_engine::graph::nodes::multi::merge_hdr::{HdrExposure, MergeHdr};
 use pixl_engine::graph::nodes::pixel_source::{
     CallerPixels, PixelAlpha, PixelColour, PixelSamples, PixelSource, SignalRange,
@@ -16,7 +17,7 @@ use pixl_engine::graph::nodes::pixel_source::{
 use pixl_engine::graph::{
     Graph, NodeKind, Output, Placement, RenderRequest, RenderSpan, Resources, Uid, Value, render,
 };
-use pixl_engine::{AlignReport, PixlError, Rational, Threads, Time};
+use pixl_engine::{AlignReport, FrameUseReport, PixlError, Rational, Threads, Time};
 
 /// A linear picture whose every channel at `(x, y)` is `value(x, y)`.
 fn drawn(w: u32, h: u32, channels: u8, value: impl Fn(u32, u32) -> f32) -> Arc<CallerPixels> {
@@ -241,4 +242,58 @@ fn a_focus_stack_is_the_same_on_any_threads_and_refused_by_field() {
     let other = drawn(16, 16, 3, texture);
     let detail = refused(stacked(&[flat, other], 1), "frames");
     assert!(detail.contains("frame 1"), "{detail}");
+}
+
+fn used(of: StackedBy, frames: &[Arc<CallerPixels>], threads: u32) -> FrameUseReport {
+    let ports = vec!["frames"; frames.len()];
+    match made(NodeKind::FrameUse(FrameUse { of }), &ports, frames, threads).unwrap() {
+        Value::Measurement(m) => m.downcast_ref::<FrameUseReport>().unwrap().clone(),
+        other => panic!("no report: {other:?}"),
+    }
+}
+
+/// The first frame is 0.2 on the left and clipped on the right, the second 0.5
+/// everywhere. A sample weighs `z(1 − z)`, `z = v^(1/2.2)`: 0.2 outweighs 0.5,
+/// a clipped one weighs nothing. So each frame is the largest on one half, and
+/// the first has half a picture of its weight against a whole one of the
+/// second's.
+#[test]
+fn a_merge_and_a_stack_say_how_much_of_each_frame_they_used() {
+    let w = |v: f64| {
+        let z = v.powf(1.0 / 2.2);
+        z * (1.0 - z)
+    };
+    let first = drawn(32, 24, 3, |x, _| if x < 16 { 0.2 } else { 1.0 });
+    let second = drawn(32, 24, 3, |_, _| 0.5);
+    let merge = StackedBy::MergeHdr(MergeHdr {
+        frames: vec![
+            HdrExposure {
+                exposure_ev: 0.0,
+                shift_px: [0, 0],
+            };
+            2
+        ],
+        headroom_nits: 1000.0,
+    });
+    let pair = [first, second];
+    let report = used(merge.clone(), &pair, 1);
+    let share = 0.5 * w(0.2) / (0.5 * w(0.2) + w(0.5));
+    let want = [(share, 0.5), (1.0 - share, 0.5)];
+    assert_eq!(report.frames.len(), 2);
+    for (got, (weight, largest)) in report.frames.iter().zip(want) {
+        assert!((f64::from(got.weight) - weight).abs() < 1e-5, "{got:?}");
+        assert_eq!(f64::from(got.largest), largest, "{got:?}");
+    }
+    assert_eq!(report, used(merge, &pair, 4));
+
+    // A checkerboard is sharper than a flat picture everywhere.
+    let flat = drawn(31, 17, 3, |_, _| 0.5);
+    let sharp = drawn(31, 17, 3, |x, y| f32::from(u8::from((x + y) % 2 == 0)));
+    let report = used(StackedBy::FocusStack(FocusStack {}), &[flat, sharp], 2);
+    let shares: Vec<_> = report
+        .frames
+        .iter()
+        .map(|f| (f.weight, f.largest))
+        .collect();
+    assert_eq!(shares, [(0.0, 0.0), (1.0, 1.0)]);
 }

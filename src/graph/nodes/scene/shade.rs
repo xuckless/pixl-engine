@@ -299,6 +299,8 @@ pub(crate) struct Surface {
     pub emissive: [f32; 3],
     /// How much of the light from all round arrives, `0..=1`.
     pub open: f64,
+    /// Whether the lights' shadows fall on it.
+    pub shadowed: bool,
 }
 
 impl Surface {
@@ -362,8 +364,8 @@ pub(crate) fn shade(s: &Surface, by: &Lighting, seen: Option<V3>) -> [f32; 3] {
             continue;
         }
         let e = match shadow {
-            Some(shadow) => e * shadow.open(s.at, n),
-            None => e,
+            Some(shadow) if s.shadowed => e * shadow.open(s.at, n),
+            Some(_) | None => e,
         };
         if e <= 0.0 {
             continue;
