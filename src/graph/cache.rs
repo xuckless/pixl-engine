@@ -6,6 +6,7 @@ use std::any::Any;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
+use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::UNIX_EPOCH;
 
@@ -45,6 +46,38 @@ impl Hasher for Even {
 
     fn finish(&self) -> u64 {
         self.0
+    }
+}
+
+/// Multiply-and-shift over what a table's key writes: for a uid or an address,
+/// which a table by [`Even`] would put side by side.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Mixed(u64);
+
+impl Hasher for Mixed {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(32) ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    fn write_u128(&mut self, v: u128) {
+        self.write_u64(v as u64);
+        self.write_u64((v >> 64) as u64);
+    }
+
+    fn write_usize(&mut self, v: usize) {
+        self.write_u64(v as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
     }
 }
 
@@ -201,13 +234,13 @@ struct Inner {
     /// first, and the bytes of each.
     ages: [BTreeMap<u64, NodeKey>; 2],
     of: [usize; 2],
-    pins: HashMap<Uid, (Value, NodeKey)>,
+    pins: HashMap<Uid, (Value, NodeKey), BuildHasherDefault<Mixed>>,
     tick: u64,
     serial: u64,
     /// The caller's resources seen in keys, by address: a serial never given
     /// twice. The `Weak` keeps the allocation, so an address held here is
     /// still the same value, and `Arc::get_mut` cannot change it in place.
-    seen: HashMap<usize, (u64, Box<dyn Live>)>,
+    seen: HashMap<usize, (u64, Box<dyn Live>), BuildHasherDefault<Mixed>>,
     /// The still keys of what the last layered render asked for
     /// ([`RenderCache::asked`]).
     layered: Keys,
@@ -441,10 +474,10 @@ impl RenderCache {
                 map: Keyed::default(),
                 ages: Default::default(),
                 of: [0; 2],
-                pins: HashMap::new(),
+                pins: HashMap::default(),
                 tick: 0,
                 serial: 0,
-                seen: HashMap::new(),
+                seen: HashMap::default(),
                 layered: Keys::default(),
                 trail: None,
                 late: Vec::new(),
@@ -490,12 +523,26 @@ impl RenderCache {
         let mut out = Rows::with_rows(nodes.len());
         let mut pins = Vec::with_capacity(nodes.len());
         let (none, mut paths) = (no_resources(res), false);
+        // Where in `out` what each string names lies, by its print: the
+        // caller's tables are asked once a string a pass, however many nodes
+        // state it.
+        let mut found: HashMap<u64, (&str, Range<usize>), BuildHasherDefault<Even>> =
+            HashMap::default();
         let mut g = self.lock();
         for (uid, written) in nodes.clone() {
             pins.push(g.pins.get(&uid).cloned());
             if !none {
-                for (_, s) in &written.names {
-                    g.named(res, s, &mut out.flat);
+                for ((_, s), &print) in written.names.iter().zip(&written.prints) {
+                    match found.get(&print) {
+                        Some((of, at)) if *of == s.as_str() => {
+                            out.flat.extend_from_within(at.clone());
+                        }
+                        Some(_) | None => {
+                            let from = out.flat.len();
+                            g.named(res, s, &mut out.flat);
+                            found.insert(print, (s, from..out.flat.len()));
+                        }
+                    }
                 }
             }
             paths = paths || written.names.iter().any(|(key, _)| path(key));

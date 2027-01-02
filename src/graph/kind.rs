@@ -1,14 +1,15 @@
 //! A node's [`NodeKind`] with what renders have written of it: a node is
 //! written down once, until it changes, not on every render.
 
+use std::borrow::Cow;
+use std::collections::hash_map::RandomState;
 use std::fmt;
+use std::hash::BuildHasher;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, OnceLock, Weak};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
-
-use std::borrow::Cow;
 
 use super::named::{self, Names};
 use super::{NodeKind, Op, ParamCurve, PortSpec};
@@ -54,7 +55,12 @@ pub(crate) struct Written {
     /// Each string value of it, with its key, sorted and each pair once: what
     /// [`super::RenderCache`] looks up outside the payload.
     pub(crate) names: Names,
+    /// Of each of `names`' strings, a hash to tell it by in a pass's table:
+    /// seeded once a process.
+    pub(crate) prints: Vec<u64>,
 }
+
+static PRINTS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
 #[cfg(test)]
 thread_local! {
@@ -70,9 +76,14 @@ impl Written {
         let mut names = named::feed(&mut h, payload)?;
         names.sort_unstable();
         names.dedup();
+        let prints = names
+            .iter()
+            .map(|(_, s)| PRINTS.hash_one(s.as_str()))
+            .collect();
         Ok(Written {
             digest: h.finalize().into(),
             names,
+            prints,
         })
     }
 
