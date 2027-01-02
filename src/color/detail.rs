@@ -444,39 +444,68 @@ pub(crate) fn gaussian_kernel_f64(sigma: f32) -> Vec<f64> {
     raw.iter().map(|v| v / total).collect()
 }
 
-/// One plane blurred separably (rows into `tmp`, then columns), mirrored
-/// edges, each pass summed in `f64` in tap order and rounded once to `f32`
-/// — every output a function of its taps alone, in any thread split.
-fn blur_plane(src: &[f32], w: usize, h: usize, kernel: &[f64], threads: usize) -> Vec<f32> {
+/// `src` (`w × h`, `ch` interleaved) blurred separably, rows then columns,
+/// mirrored edges, each pass summed in `f64` in tap order and rounded once to
+/// `f32` — every output a function of its taps alone, in any thread split.
+///
+/// One walk down the picture: each run of rows keeps its rows filtered along
+/// x in a ring the kernel's height and sums each output row from it, so no
+/// plane is written and read back whole. Neighbouring runs filter the rows
+/// they both reach, each to the same bits.
+fn convolve(
+    src: &[f32],
+    ch: usize,
+    w: usize,
+    h: usize,
+    kernel: &[f64],
+    threads: usize,
+) -> Vec<f32> {
     let k = kernel.len() / 2;
-    let mut tmp = vec![0f32; w * h];
-    for_lines(&mut tmp, w, threads, |y0, rows| {
-        for (yi, out) in rows.chunks_exact_mut(w).enumerate() {
-            let s = &src[(y0 + yi) * w..][..w];
-            for (x, o) in out.iter_mut().enumerate() {
-                let mut acc = 0.0f64;
-                if x >= k && x + k < w {
-                    for (&kv, &v) in kernel.iter().zip(&s[x - k..]) {
-                        acc += kv * v as f64;
-                    }
-                } else {
+    let line = w * ch;
+    let ring_rows = kernel.len().min(h);
+    // The samples of a row whose every tap is on it.
+    let inner = k.min(w) * ch..w.saturating_sub(k).max(k.min(w)) * ch;
+    let mut out = vec![0f32; src.len()];
+    for_lines(&mut out, line, threads, |y0, rows| {
+        let mut ring = vec![0f32; ring_rows * line];
+        let mut acc = vec![0.0f64; line];
+        // The first source row the ring does not hold yet.
+        let mut next = y0.saturating_sub(k);
+        for (yi, out) in rows.chunks_exact_mut(line).enumerate() {
+            let y = y0 + yi;
+            while next < (y + k + 1).min(h) {
+                let s = &src[next * line..][..line];
+                // A tap a row at a time: the sums stay in tap order, and the
+                // additions of neighbouring pixels run side by side.
+                acc.fill(0.0);
+                if !inner.is_empty() {
                     for (j, &kv) in kernel.iter().enumerate() {
-                        acc += kv * s[reflect(x as isize + j as isize - k as isize, w)] as f64;
+                        let tap = &s[inner.start + j * ch - k * ch..][..inner.len()];
+                        for (a, &v) in acc[inner.clone()].iter_mut().zip(tap) {
+                            *a += kv * v as f64;
+                        }
                     }
                 }
-                *o = acc as f32;
+                for i in (0..inner.start).chain(inner.end..line) {
+                    let (x, c) = (i / ch, i % ch);
+                    for (j, &kv) in kernel.iter().enumerate() {
+                        let at = reflect(x as isize + j as isize - k as isize, w);
+                        acc[i] += kv * s[at * ch + c] as f64;
+                    }
+                }
+                let slot = &mut ring[(next % ring_rows) * line..][..line];
+                for (o, &a) in slot.iter_mut().zip(&acc) {
+                    *o = a as f32;
+                }
+                next += 1;
             }
-        }
-    });
-    // Columns a row of sums at a time, each sum still taken in tap order.
-    let mut dst = vec![0f32; w * h];
-    for_lines(&mut dst, w, threads, |y0, rows| {
-        let mut acc = vec![0.0f64; w];
-        for (yi, out) in rows.chunks_exact_mut(w).enumerate() {
-            let y = (y0 + yi) as isize;
+            // Columns a row of sums at a time, each sum still in tap order. A
+            // mirrored tap lands among the rows within `k`, which the ring
+            // holds.
             acc.fill(0.0);
             for (j, &kv) in kernel.iter().enumerate() {
-                let row = &tmp[reflect(y + j as isize - k as isize, h) * w..][..w];
+                let at = reflect(y as isize + j as isize - k as isize, h);
+                let row = &ring[(at % ring_rows) * line..][..line];
                 for (a, &v) in acc.iter_mut().zip(row) {
                     *a += kv * v as f64;
                 }
@@ -486,7 +515,7 @@ fn blur_plane(src: &[f32], w: usize, h: usize, kernel: &[f64], threads: usize) -
             }
         }
     });
-    dst
+    out
 }
 
 /// Every channel of `buf` Gaussian-blurred at `sigma`, interleaved as it
@@ -499,29 +528,7 @@ pub(crate) fn blurred(
     sigma: f32,
     threads: usize,
 ) -> Vec<f32> {
-    let kernel = gaussian_kernel_f64(sigma);
-    let mut out = vec![0f32; buf.len()];
-    let mut plane = vec![0f32; w * h];
-    for c in 0..ch {
-        for_lines(&mut plane, w, threads, |y0, rows| {
-            for (yi, row) in rows.chunks_exact_mut(w).enumerate() {
-                let src = &buf[(y0 + yi) * w * ch..][..w * ch];
-                for (o, px) in row.iter_mut().zip(src.chunks_exact(ch)) {
-                    *o = px[c];
-                }
-            }
-        });
-        let bl = blur_plane(&plane, w, h, &kernel, threads);
-        for_lines(&mut out, w * ch, threads, |y0, rows| {
-            for (yi, row) in rows.chunks_exact_mut(w * ch).enumerate() {
-                let src = &bl[(y0 + yi) * w..][..w];
-                for (px, &v) in row.chunks_exact_mut(ch).zip(src) {
-                    px[c] = v;
-                }
-            }
-        });
-    }
-    out
+    convolve(buf, ch, w, h, &gaussian_kernel_f64(sigma), threads)
 }
 
 /// A separable Gaussian blur of every channel. Returns the report line.
@@ -3000,7 +3007,7 @@ mod tests {
                     .collect()
             };
             let want = pass(&pass(&src, (1, 0)), (0, 1));
-            let got = blur_plane(&src, w, h, &kernel, 3);
+            let got = convolve(&src, 1, w, h, &kernel, 3);
             assert_eq!(bits(&got), bits(&want), "blur {w}x{h}");
 
             let want: Vec<f32> = (0..w * h)

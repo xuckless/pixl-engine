@@ -717,8 +717,8 @@ pub(crate) fn grow(
         move || {
             let mut dq = Vec::new();
             move |src: &[f32], dst: &mut [f32]| {
-                let zero = (lo == FeatherEdge::Zero, hi == FeatherEdge::Zero);
-                slide(src, dst, r, dilate, zero.0, zero.1, &mut dq);
+                let (zl, zh) = (lo == FeatherEdge::Zero, hi == FeatherEdge::Zero);
+                slide(src, dst, r, dilate, zl, zh, &mut dq);
             }
         }
     };
