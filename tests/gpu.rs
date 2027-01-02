@@ -2976,6 +2976,99 @@ fn a_grade_starts_from_the_picture_kept_before_the_dragged_op() {
     }
 }
 
+/// A long grade dropped at any moment ends cancelled or as the whole, and the
+/// next render, on the cache the dropped one shared, has the bits of one made
+/// before any was dropped.
+#[test]
+fn a_dropped_long_grade_leaves_the_next_one_its_bits() {
+    use serde_json::json;
+    use std::time::Duration;
+    let Some(s) = open() else { return };
+    // Enough pixels and ops that the render is handed over in many parts.
+    let canvas = [2048u32, 1536];
+    let run = |exposure: f32,
+               cache: Option<Arc<RenderCache>>,
+               cancel: Option<Arc<CancelToken>>|
+     -> Result<Vec<u32>, PixlError> {
+        let stop = |position, colour| GradientStopPaint { position, colour };
+        let source = node(
+            1,
+            NodeKind::LinearGradientFill(linear_gradient_fill::LinearGradientFill {
+                canvas,
+                stops: vec![stop(0.0, [0.05, 0.2, 0.6]), stop(1.0, [0.9, 0.6, 0.1])],
+                start: [0.0, 0.0],
+                end: canvas.map(|side| side as f32),
+            }),
+            &[],
+        );
+        let primary = |exposure: f32| {
+            json!({"Primary": {"exposure": exposure, "lift": {"r": 0.0, "g": 0.0, "b": 0.0},
+                "gamma": {"r": 1.0, "g": 1.0, "b": 1.0}, "gain": {"r": 1.0, "g": 1.0, "b": 1.0},
+                "contrast": 1.1, "contrast_pivot": 0.4, "saturation": 1.1,
+                "hue_shift": 0.0}})
+        };
+        let blur = json!({"GaussianBlur": {"sigma": 4.0}});
+        let dehaze = json!({"Dehaze": {"amount": 0.4, "radius": 0.02, "smoothing": null}});
+        let denoise = json!({"Denoise": {"luminance": 0.5, "luminance_detail": 0.5,
+            "colour": 0.5, "colour_detail": 0.5, "reach": 0.1}});
+        let ops = json!([
+            primary(exposure),
+            blur,
+            primary(0.1),
+            denoise,
+            blur,
+            primary(-0.1),
+            dehaze,
+            blur,
+            primary(0.05),
+            blur,
+            primary(-0.05),
+            blur
+        ]);
+        let grade: NodeKind =
+            serde_json::from_value(json!({"GradeOps": {"space": "LinearWorking", "ops": ops}}))
+                .expect("grade ops");
+        let nodes = vec![source, node(2, grade, &[("image", 1)])];
+        let mut req = request_at(graph(nodes, 2), on(&s), Time::ZERO);
+        req.cache = cache;
+        req.cancel = cancel;
+        let report = pixl_engine::graph::render(req)?;
+        let Value::Image(img) = &report.outputs[0].1 else {
+            panic!("an image");
+        };
+        let samples = img.rgb.cpu().expect("read back");
+        Ok(samples.iter().map(|v| v.to_bits()).collect())
+    };
+    // An exposure each moment, so that every dropped render has its work to do.
+    let moments = [0u64, 1, 2, 5, 10, 20]
+        .into_iter()
+        .zip([0.1f32, 0.15, 0.2, 0.25, 0.3, 0.35]);
+    let wants: Vec<Vec<u32>> = moments
+        .clone()
+        .map(|(_, exposure)| run(exposure, None, None).expect("renders"))
+        .collect();
+    let cache = RenderCache::new(1 << 29);
+    for ((delay, exposure), want) in moments.zip(&wants) {
+        let token = CancelToken::new();
+        let got = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(delay));
+                token.cancel();
+            });
+            run(exposure, Some(Arc::clone(&cache)), Some(Arc::clone(&token)))
+        });
+        match got {
+            Ok(got) => assert!(got == *want, "dropped after {delay} ms: other bits"),
+            Err(e) => assert!(
+                matches!(e, PixlError::Cancelled { .. }),
+                "dropped after {delay} ms: {e}"
+            ),
+        }
+        let next = run(exposure, Some(Arc::clone(&cache)), None).expect("renders");
+        assert!(next == *want, "the render after one dropped at {delay} ms");
+    }
+}
+
 /// A Dehaze inside an `Adjustment`, alone and in a masked group, keeps the
 /// light it measured, until what stands under it changes.
 #[test]

@@ -841,6 +841,7 @@ mod tests {
     use super::super::exec::desc;
     use super::super::kernels::Threads;
     use super::*;
+    use crate::cancel::Cancel;
     use crate::graph::nodes::scene::raster::tests::entry_cases;
 
     /// `ops/scene_expand.wgsl` on a device against `Edge::of`'s words.
@@ -848,8 +849,8 @@ mod tests {
     fn the_devices_entries_are_the_cpus() {
         let Some(session) = session() else { return };
         for mut case in entry_cases() {
-            let mut rec =
-                Recorder::new(&session, crate::par::Threads::Scoped(1)).expect("a recorder");
+            let mut rec = Recorder::new(&session, crate::par::Threads::Scoped(1), Cancel::NONE)
+                .expect("a recorder");
             let mut work = GpuWork::of(Layout::Plane {
                 role: PlaneRole::Weight,
             });

@@ -141,8 +141,8 @@ The complete field list, units, refusals and examples are in
   render has it: ask for the part under the pointer, then the rest, and cancel the
   rest by its `CancelToken` when the next input comes. Ask for a few large parts:
   each render has its own fixed cost. **It gains nothing yet** on a picture with Dehaze
-  or Denoise: they measure the whole, so each part costs about what the whole does. Nor
-  does a cancel take back work the GPU already has. Both are to change in 0.24.0. Where the whole frame is too slow even so,
+  or Denoise: they measure the whole, so each part costs about what the whole does. That
+  is to change in 0.24.0. Where the whole frame is too slow even so,
   render at a smaller `scale` while the hand moves, and at 1/1 when it stops.
 - **Ahead of time.** A render fills the caller's `RenderCache`, so while nothing
   moves, render the next frame of a timeline or the next screen of a page into it
@@ -174,7 +174,11 @@ or engine update `compiled_used()` is false: save again.
   show which field failed; never retry with the field dropped.
 - **Cancelling** is the caller's `CancelToken` (`cancel` on requests and
   `RenderRequest`); checks are between steps and nodes, never inside a codec
-  or a model's session build. `CancelToken::progress()` counts steps the
+  or a model's session build. A long GPU render reaches the device in parts of a
+  few milliseconds, no more than two waiting on it, and the token is read between
+  them: a dropped frame gives the device back within about one part, never
+  splitting a pass (so a single very large pass is waited out).
+  `CancelToken::progress()` counts steps the
   engine has laid out: graph nodes, model windows and RAW bands.
 - **Limits** (`Limits { max_pixels, max_side }`) are checked from headers
   before pixel buffers and at the first size known for derived pictures;

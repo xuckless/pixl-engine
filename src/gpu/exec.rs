@@ -22,6 +22,7 @@ use super::kernels::{
 };
 use super::spec::{CHECK, CHECK_RUN, FRAME_EGRESS, FRAME_PACK, PATHS, ParityClass};
 use super::{GpuBuffer, GpuSession, Graded};
+use crate::cancel::Cancel;
 use crate::error::PixlError;
 use crate::frame::FrameLayout;
 use crate::graph::nodes::pipeline::encode_file::OutputSignal;
@@ -95,7 +96,11 @@ mod dev {
     }
 
     impl Recorder {
-        pub(crate) fn new(_: &Arc<GpuSession>, _: par::Threads) -> Result<Recorder, PixlError> {
+        pub(crate) fn new(
+            _: &Arc<GpuSession>,
+            _: par::Threads,
+            _: crate::cancel::Cancel,
+        ) -> Result<Recorder, PixlError> {
             Err(off())
         }
 
@@ -331,7 +336,8 @@ pub(crate) struct Run<'a> {
 
 impl Direct {
     pub(crate) fn new(session: &Arc<GpuSession>) -> Result<Direct, PixlError> {
-        let mut rec = dev::Recorder::new(session, par::Threads::Scoped(1))?;
+        // Nothing to cancel it: the parts only bound what is on the device.
+        let mut rec = dev::Recorder::new(session, par::Threads::Scoped(1), Cancel::NONE)?;
         let unused = [rec.zeroed(1)?, rec.zeroed(1)?];
         Ok(Direct {
             session: session.clone(),
@@ -624,8 +630,9 @@ impl Exec {
         checks: Vec<bool>,
         cache: Option<Arc<RenderCache>>,
         threads: par::Threads,
+        cancel: Cancel,
     ) -> Result<Exec, PixlError> {
-        let mut rec = dev::Recorder::new(session, threads.clone())?;
+        let mut rec = dev::Recorder::new(session, threads.clone(), cancel)?;
         let init: Vec<u32> = checks.iter().flat_map(|_| [NONE_BAD, 0]).collect();
         let flags = rec.for_writing(init.len() as u64, "counters")?;
         rec.write(&flags, 0, bytemuck::cast_slice(&init))?;
@@ -826,7 +833,7 @@ impl Exec {
         work: GpuWork,
         inputs: &[&Resident],
         spent: &[bool],
-        cancel: crate::cancel::Cancel,
+        cancel: Cancel,
     ) -> Result<(Resident, ParityClass), PixlError> {
         let output = Shape {
             rect: out,

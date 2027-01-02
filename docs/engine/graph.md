@@ -1339,10 +1339,23 @@ ICC profile, a colour whose move is Little CMS's, an applied gain map, and a
 source larger than one binding.
 
 **Batching.** A render is one recording (`device::Recorder`), submitted
-only when something must come back (a wanted output, a CPU node's input, a
+when something must come back (a wanted output, a CPU node's input, a
 measurement that plans what follows: a Dehaze light, a local Laplacian's
-range) or when too much is queued or written. Report counts and the check's
-counters come back with whatever is read next, never on their own.
+range), when too much is queued or written, or when what is queued is a part.
+Report counts and the check's counters come back with whatever is read next,
+never on their own.
+- *In parts, so a frame stops when told.* Each queued pass is measured: its
+  workgroups times their size, times the records a thread runs (a chain's, the
+  mean entries of a run's tiles; a card pass counts its target's pixels). Past
+  `PART_WORK` (about 2 ms of an RTX 5060) the recording is handed over, never
+  inside an open chain or run, so a pass is never cut and one larger than a
+  part goes as one. At most two parts are unfinished on the device: before a
+  third submission the oldest is waited for, then the render's `CancelToken` is
+  read, as it is before every submission; a cancelled render is `Cancelled`
+  (stage `gpu`), submits nothing more and gives the cache nothing it did not
+  finish. A wait that fails (a lost device) is an error. On the web no wait
+  blocks. A frame under one part is one submit; no sample depends on where the
+  parts fall.
 - *One pass for the edits of several nodes.* A grade whose input nothing
   else reads (one consumer, not an output, not held by the caller's cache)
   is made on that input's own buffer. Its pointwise kernels are functions

@@ -18,8 +18,9 @@ use super::spec::{self, GRAPH_HEADER, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOU
 use super::texture::GpuTexel;
 use super::{
     COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSession, GpuSpec, Graded,
-    Kernel, Program, Scratchpad, Span, Step, Then, Way, grid, reword,
+    Kernel, Program, Scratchpad, Span, Step, Then, WORKGROUP, Way, grid, reword,
 };
+use crate::cancel::{Cancel, CancelToken};
 use crate::color::grade::GradeReport;
 use crate::error::PixlError;
 use crate::graph::{NodeKey, RenderCache};
@@ -31,6 +32,58 @@ const PATH_ENTRY_WORDS: usize = PATH_SHAPE_WORDS as usize + 6;
 
 /// The longest wait for a batch's work (a driver resets a hung GPU sooner).
 const WAIT: Duration = Duration::from_secs(60);
+
+/// The work of one part, in threads times records ([`Recorder::queue`]): about
+/// 2 ms of an RTX 5060, which does a 3.1 MP picture through some 90 such
+/// passes in 38 ms. A frame under it is one submit.
+const PART_WORK: u64 = 16 << 20;
+
+/// The parts a recorder leaves unfinished on the device at most.
+const PARTS: usize = 2;
+
+/// A render's queued work, measured, and the parts of it handed to the device
+/// and not waited for, each by what it is waited for by (`I`).
+struct Parts<I> {
+    /// Queued since the last submit.
+    work: u64,
+    /// Oldest first.
+    unfinished: VecDeque<I>,
+}
+
+impl<I> Parts<I> {
+    fn new() -> Parts<I> {
+        Parts {
+            work: 0,
+            unfinished: VecDeque::new(),
+        }
+    }
+
+    /// `work` more queued: whether what is queued is now past a part.
+    fn add(&mut self, work: u64) -> bool {
+        self.work = self.work.saturating_add(work);
+        self.work > PART_WORK
+    }
+
+    /// The part to wait for before another may go.
+    fn before_next(&mut self) -> Option<I> {
+        match self.unfinished.len() < PARTS {
+            true => None,
+            false => self.unfinished.pop_front(),
+        }
+    }
+
+    /// What was queued has gone as `part`.
+    fn sent(&mut self, part: I) {
+        self.work = 0;
+        self.unfinished.push_back(part);
+    }
+
+    /// Everything submitted has been waited for.
+    fn waited(&mut self) {
+        self.work = 0;
+        self.unfinished.clear();
+    }
+}
 
 /// One run of a readback's copy, in words (1 MiB): below it a thread costs more
 /// than it saves.
@@ -598,8 +651,12 @@ pub(crate) fn read(buffer: &GpuBuffer, at: u64, len: u64) -> Result<Vec<u32>, Pi
     let wants = [(&buffer.buffer, at, len)];
     let pipe = buffer.session.dev.pipe();
     submit(&buffer.session, encoder, &wants, pipe, &ONE)
-        .map(|mut got| got.pop().unwrap_or_default())
+        .map(|(_, mut got)| got.pop().unwrap_or_default())
 }
+
+/// What a submit answers with: what to wait for it by (`None` on the web,
+/// which waits for no submission in particular), and what was wanted back.
+type Submitted<T> = (Option<wgpu::SubmissionIndex>, Vec<Vec<T>>);
 
 /// `encoder`'s work submitted, then `len` words of each wanted buffer from
 /// word `at`: every readback of one submit behind one wait, and no wait when
@@ -612,7 +669,7 @@ fn submit<T: bytemuck::Pod + Send>(
     wants: &[(&wgpu::Buffer, u64, u64)],
     pipe: Option<MutexGuard<'_, Pipe>>,
     threads: &Threads,
-) -> Result<Vec<Vec<T>>, PixlError> {
+) -> Result<Submitted<T>, PixlError> {
     scoped(session, || {
         let staging: Vec<wgpu::Buffer> = wants
             .iter()
@@ -624,9 +681,9 @@ fn submit<T: bytemuck::Pod + Send>(
                 to
             })
             .collect();
-        session.dev.queue.submit([encoder.finish()]);
+        let index = session.dev.queue.submit([encoder.finish()]);
         if wants.is_empty() {
-            return Ok(Vec::new());
+            return Ok((index, Vec::new()));
         }
         let (tx, rx) = std::sync::mpsc::channel();
         for to in &staging {
@@ -636,7 +693,7 @@ fn submit<T: bytemuck::Pod + Send>(
                 let _ = tx.send(r);
             });
         }
-        wait(session)?;
+        wait(session, None)?;
         for _ in &staging {
             rx.recv_timeout(WAIT)
                 .map_err(|e| PixlError::grade("gpu", format!("readback: {e}")))?
@@ -666,16 +723,16 @@ fn submit<T: bytemuck::Pod + Send>(
                 Ok(out)
             })
             .collect::<Result<Vec<_>, PixlError>>()?;
-        match pipe {
-            None => Ok(native),
+        let got = match pipe {
+            None => native,
             Some(mut pipe) => {
                 let all = pipe.read(wants)?;
-                Ok(all
-                    .iter()
+                all.iter()
                     .map(|w| bytemuck::pod_collect_to_vec(w))
-                    .collect())
+                    .collect()
             }
-        }
+        };
+        Ok((index, got))
     })
 }
 
@@ -983,9 +1040,13 @@ enum Open {
 }
 
 /// A render's work on the device, recorded and submitted as late as it can
-/// be: when something is read back, or at the render's end. Consecutive pixel
+/// be: when something is read back, at the render's end, or once what is
+/// queued is a part ([`PART_WORK`]). No more than [`PARTS`] parts are left
+/// unfinished and the render's cancel is read between them, so a dropped
+/// render gives the device back within about one. Consecutive pixel
 /// kernels on one picture join one pass, whichever nodes they come from; the
-/// scratch and the counters are the render's, not a node's.
+/// scratch and the counters are the render's, not a node's. An open pass or
+/// run is never split.
 // A buffer's hash is its identity, which its interior mutability never moves.
 #[allow(clippy::mutable_key_type)]
 pub(crate) struct Recorder {
@@ -1001,9 +1062,12 @@ pub(crate) struct Recorder {
     named: HashSet<wgpu::Buffer>,
     /// Bytes written since the last submit.
     written: u64,
-    /// Buffers from outside this render (a cached value) the queued work
-    /// names, held until it is submitted.
+    /// Buffers from outside this render (a cached value) the queued or open
+    /// work names, held until a submit that is waited for.
     borrowed: Vec<Arc<GpuBuffer>>,
+    parts: Parts<Option<wgpu::SubmissionIndex>>,
+    /// The render's, read before each part goes and after each wait.
+    cancel: Option<Arc<CancelToken>>,
     /// The guard's marks, `planes` and `words` (bindings 5 to 7).
     scratch: [Arc<GpuBuffer>; 3],
     counters: Arc<GpuBuffer>,
@@ -1016,7 +1080,11 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
-    pub(crate) fn new(session: &Arc<GpuSession>, threads: Threads) -> Result<Recorder, PixlError> {
+    pub(crate) fn new(
+        session: &Arc<GpuSession>,
+        threads: Threads,
+        cancel: Cancel,
+    ) -> Result<Recorder, PixlError> {
         let pool = Arc::new(Pool {
             session: session.clone(),
             free: Mutex::new(HashMap::new()),
@@ -1035,6 +1103,8 @@ impl Recorder {
             named: HashSet::new(),
             written: 0,
             borrowed: Vec::new(),
+            parts: Parts::new(),
+            cancel: cancel.token(),
             scratch,
             // Full from the start: the first program takes a zeroed buffer.
             tallied: counters.floats,
@@ -1142,6 +1212,7 @@ impl Recorder {
         name: std::fmt::Arguments<'_>,
         words: &[u32],
         binds: Vec<wgpu::Buffer>,
+        records: u64,
     ) -> Result<(), PixlError> {
         let dev = &self.session.dev;
         let threads = words.first().copied().unwrap_or(0);
@@ -1157,20 +1228,25 @@ impl Recorder {
                 ),
             ));
         };
+        // The pass's work: its workgroups times their size, each thread
+        // running `records` records.
+        let work = u64::from(groups[0]) * u64::from(groups[1]) * u64::from(WORKGROUP) * records;
         let pass = Pass::Compute {
             family,
             runs,
             groups,
         };
-        self.push(pass, words, binds)
+        self.push(pass, words, binds, work)
     }
 
-    /// `pass` with its `words` and bindings, after what is queued.
+    /// `pass` of `work` threads times records, with its `words` and bindings,
+    /// after what is queued; handed over once that is a part.
     fn push(
         &mut self,
         pass: Pass,
         words: &[u32],
         binds: Vec<wgpu::Buffer>,
+        work: u64,
     ) -> Result<(), PixlError> {
         let bytes = words.len() as u64 * 4;
         self.session.fits("a kernel's words", bytes)?;
@@ -1189,7 +1265,7 @@ impl Recorder {
             at,
             bytes,
         });
-        match self.params.len() > PARAMS_MAX_BYTES {
+        match self.parts.add(work) || self.params.len() > PARAMS_MAX_BYTES {
             true => self.encode::<u32>(&[], &ONE).map(drop),
             false => Ok(()),
         }
@@ -1552,6 +1628,8 @@ impl Recorder {
             }
         }
         words[0] = tiles.len() as u32 * RUN_TILE * RUN_TILE;
+        // A thread runs its own tile's entries: the mean of them.
+        let records = entries.len().div_ceil(tiles.len().max(1)).max(1) as u64;
         words.extend(fields);
         words.extend([run.spans.len() as u32, tiles.len() as u32]);
         words.extend(run.records);
@@ -1582,6 +1660,7 @@ impl Recorder {
             format_args!("{}", spec.name),
             &words,
             binds,
+            records,
         )
     }
 
@@ -1618,6 +1697,7 @@ impl Recorder {
             format_args!("{}::{}", d.spec.name, d.entry),
             &d.words,
             binds,
+            1,
         )
     }
 
@@ -1635,7 +1715,8 @@ impl Recorder {
             at: d.at,
             stride: d.stride,
         };
-        self.push(pass, d.words, vec![d.view.buffer.clone()])
+        let work = u64::from(d.size[0]) * u64::from(d.size[1]);
+        self.push(pass, d.words, vec![d.view.buffer.clone()], work)
     }
 
     /// Bindings 1 to 7 of the grade family (`grade.wgsl`).
@@ -1676,6 +1757,7 @@ impl Recorder {
             format_args!("chain {:?}", chain.names),
             &words,
             binds,
+            chain.names.len() as u64,
         )
     }
 
@@ -1743,6 +1825,7 @@ impl Recorder {
                     format_args!("{}", step.kernel.name()),
                     &step.words,
                     binds,
+                    1,
                 )
             }
         }
@@ -1760,7 +1843,7 @@ impl Recorder {
         pixels: u32,
         mut program: Program,
         mut report: GradeReport,
-        cancel: crate::cancel::Cancel,
+        cancel: Cancel,
     ) -> Result<Graded, PixlError> {
         let marks = program.steps.iter().any(|s| s.kernel == Kernel::GuardMark);
         let needs = [
@@ -1854,7 +1937,8 @@ impl Recorder {
     }
 
     /// `len` words of each buffer from word `at`, after everything recorded
-    /// so far: one submit, one wait.
+    /// so far: one submit, one wait (with two parts unfinished, the oldest's
+    /// before it).
     pub(crate) fn read<T: bytemuck::Pod + Send>(
         &mut self,
         wants: &[(&GpuBuffer, u64, u64)],
@@ -1869,12 +1953,21 @@ impl Recorder {
     }
 
     /// The queued work in order, each run of dispatches one compute pass,
-    /// submitted, with what is wanted back, copied out on `threads`.
+    /// submitted, with what is wanted back, copied out on `threads`. Nothing
+    /// goes once the render is cancelled, nor before the oldest of [`PARTS`]
+    /// unfinished parts is done; with nothing wanted it is one more part, and
+    /// else all of it is waited for.
     fn encode<T: bytemuck::Pod + Send>(
         &mut self,
         wants: &[(&wgpu::Buffer, u64, u64)],
         threads: &Threads,
     ) -> Result<Vec<Vec<T>>, PixlError> {
+        let cancel = Cancel::of(self.cancel.as_ref());
+        cancel.check("gpu")?;
+        if let Some(oldest) = self.parts.before_next() {
+            wait(&self.session, oldest)?;
+            cancel.check("gpu")?;
+        }
         let queued = std::mem::take(&mut self.queued);
         let params = std::mem::take(&mut self.params);
         let clears = std::mem::take(&mut self.clears);
@@ -1981,20 +2074,29 @@ impl Recorder {
         if let Some(pipe) = &mut pipe {
             pipe.batch(&clears, &params, &queued, kernels)?;
         }
-        let got = submit(session, encoder, wants, pipe, threads)?;
+        let (part, got) = submit(session, encoder, wants, pipe, threads)?;
         self.named.clear();
         self.written = 0;
-        self.borrowed.clear();
+        match wants.is_empty() {
+            // What it borrowed stays held: an open chain or run may name it.
+            true => self.parts.sent(part),
+            false => {
+                self.parts.waited();
+                self.borrowed.clear();
+            }
+        }
         Ok(got)
     }
 }
 
-fn wait(session: &GpuSession) -> Result<(), PixlError> {
+/// Wait until `part`'s submission is done, or with `None` everything
+/// submitted (the web does not block).
+fn wait(session: &GpuSession, part: Option<wgpu::SubmissionIndex>) -> Result<(), PixlError> {
     session
         .dev
         .device
         .poll(wgpu::PollType::Wait {
-            submission_index: None,
+            submission_index: part,
             timeout: Some(WAIT),
         })
         .map_err(|e| PixlError::grade("gpu", format!("{}: {e}", session.adapter)))?;
@@ -2030,7 +2132,7 @@ pub(crate) fn upload_frame(session: &GpuSession, pixels: &[u8]) -> Result<wgpu::
                 .put(&buffer, k as u64 * WRITES_MAX_BYTES, part)?;
             session.dev.queue.submit([]);
         }
-        wait(session)?;
+        wait(session, None)?;
         Ok(buffer)
     })
 }
@@ -2053,6 +2155,7 @@ pub(crate) fn read_frame(frame: &GpuFrame) -> Result<Vec<u8>, PixlError> {
         session.dev.pipe(),
         &ONE,
     )?
+    .1
     .pop()
     .unwrap_or_default();
     let lines = bytemuck::cast_slice::<u32, u8>(&words).chunks(held.max(1));
@@ -2145,7 +2248,7 @@ pub(crate) fn copy_texture(
             );
         }
         session.dev.queue.submit([encoder.finish()]);
-        wait(session)
+        wait(session, None)
     })?;
     if let (TextureCopy::OutOfTexture, Some(m)) = (way, &session.dev.mirror) {
         let encoder = session
@@ -2153,6 +2256,7 @@ pub(crate) fn copy_texture(
             .device
             .create_command_encoder(&Default::default());
         let words = submit::<u32>(session, encoder, &lines_words, None, &ONE)?
+            .1
             .pop()
             .unwrap_or_default();
         let mut pipe = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -2240,6 +2344,33 @@ pub(crate) mod tests {
         assert_eq!(super::room(1000, 1001), 1001);
     }
 
+    /// A part goes once the work queued passes [`super::PART_WORK`], and no
+    /// more than two are left unfinished: the oldest is waited for first.
+    #[test]
+    fn work_goes_in_parts_two_unfinished() {
+        let mut parts = super::Parts::<u32>::new();
+        // What is queued, whether that is a part, and then the one to wait for.
+        for (k, (work, due, wait)) in [
+            (super::PART_WORK, false, None),
+            (1, true, None),
+            (super::PART_WORK + 1, true, None),
+            (super::PART_WORK + 1, true, Some(0)),
+            (u64::MAX, true, Some(1)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(parts.add(work), due, "row {k}");
+            if due {
+                assert_eq!(parts.before_next(), wait, "row {k}");
+                parts.sent(parts.unfinished.back().map_or(0, |last| last + 1));
+            }
+        }
+        // A read waits for all of them.
+        parts.waited();
+        assert_eq!((parts.before_next(), parts.add(1)), (None, false));
+    }
+
     /// A device, or `None` where there is none and none is required
     /// (`PIXL_GPU_REQUIRED=1` makes its lack a failure).
     pub(crate) fn session() -> Option<std::sync::Arc<crate::gpu::GpuSession>> {
@@ -2267,7 +2398,8 @@ pub(crate) mod tests {
     #[test]
     fn a_write_of_any_length_lands_whole() {
         let Some(session) = session() else { return };
-        let mut rec = super::Recorder::new(&session, super::ONE).expect("a recorder");
+        let mut rec = super::Recorder::new(&session, super::ONE, crate::cancel::Cancel::NONE)
+            .expect("a recorder");
         let past = super::WRITES_MAX_BYTES as usize + 6;
         for len in [1, 4, 7, past] {
             let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
@@ -2361,7 +2493,8 @@ pub(crate) mod tests {
             let ctx = HeldCtx::off();
             let (program, report) =
                 plan_grade_held(&plan, &window, GuardSums::DoubleSingle, &ctx).expect("a program");
-            let mut rec = super::Recorder::new(&session, super::ONE).expect("a recorder");
+            let mut rec = super::Recorder::new(&session, super::ONE, crate::cancel::Cancel::NONE)
+                .expect("a recorder");
             let picture = rec
                 .for_writing(samples.len() as u64, "picture")
                 .expect("a buffer");
@@ -2460,7 +2593,8 @@ pub(crate) mod tests {
             let ctx = HeldCtx::off();
             let (program, report) =
                 plan_grade_held(&plan, &window, GuardSums::DoubleSingle, &ctx).expect("a program");
-            let mut rec = super::Recorder::new(&session, super::ONE).expect("a recorder");
+            let mut rec = super::Recorder::new(&session, super::ONE, crate::cancel::Cancel::NONE)
+                .expect("a recorder");
             let picture = rec
                 .for_writing(samples.len() as u64, "picture")
                 .expect("a buffer");
@@ -2533,7 +2667,8 @@ pub(crate) mod tests {
         use std::collections::HashSet;
 
         let Some(session) = session() else { return };
-        let mut rec = super::Recorder::new(&session, super::ONE).expect("a recorder");
+        let mut rec = super::Recorder::new(&session, super::ONE, crate::cancel::Cancel::NONE)
+            .expect("a recorder");
 
         // 300 layers of 300 sizes, two alive at a time: at most two buffers
         // a class.

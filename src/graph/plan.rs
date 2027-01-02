@@ -2210,6 +2210,7 @@ impl<'r> Run<'r> {
                 checks.clone(),
                 req.cache.clone(),
                 req.threads.clone(),
+                self.cancel,
             )?),
             None => None,
         };
