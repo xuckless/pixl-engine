@@ -7,17 +7,20 @@
 //! count. The backdrop is a gradient fill, so a pickup sample taken at
 //! the wrong place is a wrong colour, not a silent pass.
 
+use std::sync::Arc;
+
 use pixl_engine::graph::live::{LiveBrush, LiveDevice, LiveStroke};
 use pixl_engine::graph::nodes::document::erase_strokes::EraseStrokes;
 use pixl_engine::graph::nodes::document::linear_gradient_fill::LinearGradientFill;
 use pixl_engine::graph::nodes::document::mixer::Mixer;
 use pixl_engine::graph::nodes::document::paint_strokes::PaintStrokes;
+use pixl_engine::graph::nodes::document::pattern_paint::PatternPaint;
 use pixl_engine::graph::nodes::document::smudge::Smudge;
 use pixl_engine::graph::render::{
     Placement as GraphPlacement, RenderReport, RenderRequest, RenderSpan, Resources, render,
 };
 use pixl_engine::graph::{
-    Graph, ImageValue, Input, Node, NodeKind, Output, Rect, Uid, Value, copy_overlap,
+    Graph, ImageValue, Input, Node, NodeKind, Output, Rect, RenderCache, Uid, Value, copy_overlap,
 };
 use pixl_engine::{
     BrushStroke, BrushStrokes, Dab, GradientStopPaint, PaintDynamics, PaintTip, Pen, Threads, *,
@@ -769,5 +772,114 @@ fn brush_payloads_are_refused_by_field() {
             Err(other) => panic!("{field}: {other}"),
             Ok(_) => panic!("{field}: rendered"),
         }
+    }
+}
+
+/// A tile or a tip read once and kept gives the bits a fresh read gives: with
+/// no cache, a cold one, and a warm one under a node output made anew; a file
+/// of other bytes is read as itself.
+#[test]
+fn a_kept_tile_or_tip_changes_no_sample() {
+    let png = |side: u32, step: u8| {
+        let samples: Vec<u8> = (0..side * side).map(|i| (i % 13) as u8 * step).collect();
+        let mut bytes = Vec::new();
+        let mut e = png::Encoder::new(&mut bytes, side, side);
+        e.set_color(png::ColorType::Grayscale);
+        e.set_depth(png::BitDepth::Eight);
+        let mut writer = e.write_header().unwrap();
+        writer.write_image_data(&samples).unwrap();
+        writer.finish().unwrap();
+        bytes
+    };
+    let strokes = || BrushStrokes {
+        strokes: vec![stroke(&[(8.0, 8.0), (50.0, 36.0)], 9.0)],
+    };
+    // Each kind reads `file`; `other` changes its picture but not the reading.
+    let tile = |file: Vec<u8>, other: f32| {
+        NodeKind::PatternPaint(PatternPaint {
+            canvas: [W, H],
+            source: RasterRef::PngBytes(file),
+            strokes: strokes(),
+            scale: 1.0 + other,
+        })
+    };
+    let tip = |file: Vec<u8>, other: f32| {
+        let picture = |bytes: Vec<u8>| RasterRef::PngBytes(bytes);
+        NodeKind::PaintStrokes(PaintStrokes {
+            canvas: [W, H],
+            colour: [0.2, 0.5, other],
+            strokes: strokes(),
+            pen: Pen::Unstated,
+            dynamics: IDENTITY,
+            tip: PaintTip::Bitmap(BitmapTip {
+                source: picture(file.clone()),
+                ink: TipInk::Light,
+                angle_degrees: 0.0,
+                turn: TipTurn::Fixed,
+                grain: Some(TipGrain {
+                    source: picture(file),
+                    ink: TipInk::Dark,
+                    scale: 2.0,
+                    depth: 0.5,
+                }),
+            }),
+        })
+    };
+    let run = |kind: NodeKind, cache: Option<&Arc<RenderCache>>, limits: Option<Limits>| {
+        let paint = Node {
+            uid: PAINT,
+            name: "paint".into(),
+            kind: kind.into(),
+            curves: Vec::new(),
+            inputs: Vec::new(),
+        };
+        let g = Graph {
+            nodes: vec![paint],
+            outputs: vec![Output {
+                name: "image".into(),
+                from: PAINT,
+            }],
+        };
+        render(RenderRequest {
+            graph: g.into(),
+            outputs: vec!["image".into()],
+            at: Time::ZERO,
+            span: RenderSpan::Instant,
+            roi: None,
+            scale: Rational { num: 1, den: 1 },
+            placement: GraphPlacement::Cpu,
+            threads: Threads::Scoped(3),
+            limits,
+            cancel: None,
+            cache: cache.cloned(),
+            resources: Resources::empty(),
+        })
+    };
+    type Make<'a> = &'a dyn Fn(Vec<u8>, f32) -> NodeKind;
+    for (name, make) in [("tile", &tile as Make), ("tip", &tip as Make)] {
+        let cache = RenderCache::new(1 << 24);
+        let steps = [
+            ("cold", png(64, 19), 0.0),
+            ("warm", png(64, 19), 0.5),
+            ("another file", png(64, 7), 0.5),
+        ];
+        for (step, file, other) in steps {
+            let fresh = run(make(file.clone(), other), None, None).unwrap();
+            let kept = run(make(file, other), Some(&cache), None).unwrap();
+            assert_same(
+                &image_of(&fresh),
+                &image_of(&kept),
+                &format!("{name}, {step}"),
+            );
+        }
+        // A kept picture is held to the limits of the render that reads it.
+        let tight = Some(Limits {
+            max_pixels: 3500,
+            max_side: 1000,
+        });
+        let node = make(png(64, 19), 0.25);
+        let fresh = run(node.clone(), None, tight).unwrap_err();
+        let kept = run(node, Some(&cache), tight).unwrap_err();
+        assert_eq!(fresh, kept, "{name}");
     }
 }

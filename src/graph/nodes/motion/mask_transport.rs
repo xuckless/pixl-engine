@@ -4,14 +4,15 @@
 //! window; frames are linear PixlRGB.
 use serde::{Deserialize, Serialize};
 
-use super::{check_flow, images, proxy_px, same_size, window_times};
+use super::{Flows, Luma, check_flow, images, proxy_px, same_size, window_times};
+use crate::clipfx::luma_flow;
 use crate::error::PixlError;
 use crate::graph::nodes::multi::luma_of;
 use crate::graph::{
     Arity, EvalCx, Inputs, NodeKind, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect,
     Value, ValueType,
 };
-use crate::keying::{TrackMaskParams, track_mask};
+use crate::keying::{TrackMaskParams, track_mask_by};
 use crate::time::{Rational, Time};
 use std::sync::Arc;
 
@@ -91,20 +92,28 @@ impl Op for MaskTransport {
             .map(|f| luma_of(f, &cx.threads))
             .collect::<Result<Vec<_>, _>>()?;
         let mask0 = PlaneValue::cut(mask, first.rect);
-        let out = track_mask(
+        let [w, h] = [first.rect.width, first.rect.height];
+        let mut flows = Flows::new(Luma::Weighted, 0, [w, h], self.flow_block, self.search);
+        let out = track_mask_by(
             &mask0.data,
             &lumas,
-            first.rect.width,
-            first.rect.height,
+            w,
+            h,
             &TrackMaskParams {
                 flow_block: self.flow_block,
                 search: self.search,
                 alpha_pass: self.alpha_pass,
                 alpha_cut: self.alpha_cut,
             },
-            cx.threads.workers(),
             cx.cancel,
+            |i, a, b| {
+                flows.between(cx.cache, cx.read, [i - 1, i], || {
+                    let workers = cx.threads.workers();
+                    luma_flow(a, b, w, h, self.flow_block, self.search, workers, cx.cancel)
+                })
+            },
         )?;
+        cx.detail = flows.line();
         let data = out
             .into_iter()
             .last()

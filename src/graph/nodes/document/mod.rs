@@ -172,6 +172,7 @@ pub(crate) fn run_ctx<'a>(cx: &'a EvalCx, canvas: [u32; 2]) -> RunCtx<'a> {
         width: canvas[0],
         height: canvas[1],
         rect: cx.rect,
+        cache: cx.cache,
     }
 }
 

@@ -8,7 +8,7 @@ use super::spec::{GLYPH_LAYERS, PAINT, STROKES};
 use crate::color::grade::BLEND_MODES;
 use crate::color::mask::{BrushStrokes, MaskBounds, RasterRef};
 use crate::color::mask_stroke::{self, Brush as StrokeBrush, StrokePlan};
-use crate::document::{RunCtx, image_content, paint_plan, strokes_window, texel};
+use crate::document::{RunCtx, paint_plan, strokes_window, texel, tile_content};
 use crate::error::PixlError;
 use crate::graph::nodes::document::{
     DOCUMENT_COLOUR, Proxy, erase_strokes::EraseStrokes, mixer::Mixer, paint_strokes::PaintStrokes,
@@ -70,6 +70,7 @@ fn run_ctx<'a>(cx: &'a GpuCx, canvas: [u32; 2]) -> RunCtx<'a> {
         width: canvas[0],
         height: canvas[1],
         rect: Some(cx.out),
+        cache: cx.cache.map(|c| &**c),
     }
 }
 
@@ -156,7 +157,7 @@ pub(super) fn tile_table(
     per_canvas: [f64; 2],
     scale: [f64; 2],
 ) -> Result<Vec<Upload>, PixlError> {
-    let tile = image_content(source, field, &run_ctx(cx, canvas))?;
+    let tile = tile_content(source, field, &run_ctx(cx, canvas))?;
     let at = |axis: usize, from: i64, n: u32, side: u32, stride: u32| {
         (0..i64::from(n)).map(move |k| match side {
             0 => 0,

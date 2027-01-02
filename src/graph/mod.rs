@@ -518,6 +518,9 @@ pub struct EvalCx<'a> {
     pub(crate) under: Option<NodeKey>,
     /// A grade node's measurements of its whole input, kept and made.
     pub(crate) measured: Option<&'a crate::held::Measured>,
+    /// Each input's key with its port, in edge order, for a node that keeps
+    /// what two of them make (a block search between frames).
+    pub(crate) read: &'a [(usize, NodeKey)],
     pub(crate) checks: &'a Checks,
     /// One line the node may leave for its [`NodeReport`].
     pub detail: Option<String>,

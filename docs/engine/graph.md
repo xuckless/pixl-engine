@@ -308,6 +308,20 @@ for a Dehaze). Where any is missing it reads the whole input, runs the whole
 grade and keeps what it measured. A grade with a mask's whole-frame refine, a
 pinned node or no cache reads the whole as ever. The kept value is the whole
 picture's, so a part is the full render, cut, kept or not.
+**What is worked out between frames and from files.** The cache also holds, under
+its budget and never changing a sample:
+
+- each block search between two frames (`OpticalFlow`, `FlowFrames`,
+  `Stabilise`, `MaskStabilise`, `MaskTransport`), under the two frames' node
+  keys, the frame's size, `block`, `search`, the luma matched (the channels'
+  mean, or PixlRGB's for the mask holds) and the device that searched. A CPU
+  search and a device's are kept apart: their sums need not round alike. On a
+  device the shifts stay there. A node that found any says so ("the cache kept
+  1 of 1 searches");
+- a pattern's tile and a bitmap tip's and its grain's pictures, decoded, under
+  the digest of the file's bytes, their format and how they are read (a tip's
+  `ink`). The bytes are still read each time; `limits` are held on a kept
+  picture as on a fresh one. A live stroke keeps none.
 
 `pin(uid, value)` / `unpin(uid)`: a pinned value
 stands for the node's output in every render (held measurements); a re-pin
@@ -768,7 +782,8 @@ slow clip lacks: `{ rate, last, block, search }`. On one of the source's frames
 it is that frame, whole; between two it moves each along the block motion from
 the earlier to the later and mixes what meets. It explains motion only: an
 uncovered background or a cut shows as a mix of the two. The cost grows with
-`search²`. A `Timeline` clip asks for it by `between: Flow { rate, block, search }`.
+`search²`, paid once a pair where there is a cache ([Cache](#cache-cachers)).
+A `Timeline` clip asks for it by `between: Flow { rate, block, search }`.
 `transition::fade_curve` and `transition_curve` remain for audio gains and a
 `Composite`'s `opacity`; `transition_curve` takes `Interp::EqualPower` as any
 other. An `AudioClip` states its `fade_shape` (`Linear` or `EqualPower`, which

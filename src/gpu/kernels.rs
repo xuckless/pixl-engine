@@ -240,6 +240,8 @@ pub struct GpuCx<'a> {
     pub(crate) own: Option<NodeKey>,
     /// A grade node's measurements of its whole input, kept and made.
     pub(crate) measured: Option<&'a crate::held::Measured>,
+    /// Each input's key with its port, in edge order ([`crate::graph::EvalCx`]'s).
+    pub(crate) read: &'a [(usize, NodeKey)],
 }
 
 impl GpuCx<'_> {
@@ -2552,7 +2554,8 @@ pub(crate) fn still(s: &Still, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
 pub(crate) fn raster_image(r: &RasterImage, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
     sourced(cx, || {
         let cap = Cap::new(cx.plan.limits, cx.field);
-        let (img, resolved) = layer_picture(&r.source, "source", cap)?;
+        let bytes = mask_run::raster_bytes(&r.source)?;
+        let (img, resolved) = layer_picture(&r.source, &bytes, "source", cap)?;
         r.check_size(img.width, img.height)?;
         if resolved.icc.is_some() {
             return Ok(Err(ICC_MOVE));

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{images, proxy_px, rgb3_of, same_size};
+use super::{Flows, Luma, images, proxy_px, rgb3_of, same_size};
 use crate::clipfx::block_flow;
 use crate::error::PixlError;
 use crate::graph::{
@@ -130,16 +130,21 @@ impl Op for FlowFrames {
             ));
         }
         let (w, h) = (a.rect.width, a.rect.height);
-        let flow = block_flow(
-            &rgb3_of(a)?,
-            &rgb3_of(b)?,
-            w,
-            h,
-            self.block,
-            self.search as i32,
-            cx.threads.workers(),
-            cx.cancel,
-        )?;
+        let search = self.search as i32;
+        let mut flows = Flows::new(Luma::Mean, 0, [w, h], self.block, search);
+        let flow = flows.between(cx.cache, cx.read, [0, 1], || {
+            block_flow(
+                &rgb3_of(a)?,
+                &rgb3_of(b)?,
+                w,
+                h,
+                self.block,
+                search,
+                cx.threads.workers(),
+                cx.cancel,
+            )
+        })?;
+        cx.detail = flows.line();
         let between = self.around(cx.plan.at).2;
         let centres = |size: u32| (size.saturating_sub(self.block / 2)).div_ceil(self.block);
         let (cols, rows) = (centres(w) as usize, centres(h) as usize);

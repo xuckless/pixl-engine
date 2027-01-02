@@ -1026,6 +1026,8 @@ impl<'r> Run<'r> {
                     cache,
                     under: None,
                     measured: None,
+                    // Nothing but parameters: no frame to search.
+                    read: &[],
                     checks: &self.checks,
                     detail: None,
                 };
@@ -2609,11 +2611,11 @@ impl<'r> Run<'r> {
                 .and_then(|k| Some((k, cache?.get(&k)?)));
             // What is read from the cache, checked before its first reader's
             // work is recorded: the node's own output, or that picture.
-            let read = match &hit {
+            let from_cache = match &hit {
                 Some(h) => (uses[n] > 0).then_some((key, h)),
                 None => full.as_ref().map(|(k, f)| (*k, f)),
             };
-            if let Some((k, (slot, Verdict::Due, _))) = read {
+            if let Some((k, (slot, Verdict::Due, _))) = from_cache {
                 let (Slot::Device(r) | Slot::Both(_, r), Some(x)) = (slot, exec.as_mut()) else {
                     return Err(PixlError::invariant(
                         &field,
@@ -2729,6 +2731,7 @@ impl<'r> Run<'r> {
                     let drawn = wired(i, of).map(|r| r.1).find(|&m| stamps[m].is_some());
                     let mut inputs: Few<PlanIn> = known.iter().copied().collect();
                     let first = wired(i, of).next().map(|(_, m)| keys[m]);
+                    reads(n, &|k| keys[k], &mut read);
                     // A step of a pass is no value to keep, nor a stamp, nor
                     // what is not made.
                     let mut keep = !step_of_a_stack[n] && stamps[n].is_none() && !unmade[n];
@@ -2865,6 +2868,7 @@ impl<'r> Run<'r> {
                                             cache: req.cache.as_ref(),
                                             own: path,
                                             measured: measured[n].as_ref(),
+                                            read: &read,
                                         };
                                         let kind = self.kind(i);
                                         if leaf[n] {
@@ -3013,6 +3017,7 @@ impl<'r> Run<'r> {
                                 cache,
                                 under: first,
                                 measured: measured[n].as_ref(),
+                                read: &read,
                                 checks: &self.checks,
                                 detail: None,
                             };

@@ -18,10 +18,105 @@ pub mod planar_track;
 pub mod stabilise;
 
 use crate::error::PixlError;
-use crate::graph::{ImageValue, Inputs};
+use crate::graph::{ImageValue, Inputs, NodeKey, RenderCache, RenderSpan};
 use crate::time::{Rational, Time, scaled};
 use std::borrow::Cow;
 use std::sync::Arc;
+
+/// Which luma of a frame a block search matches: part of a kept search's key.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Luma {
+    /// The mean of the three channels (`clipfx::block_flow`).
+    Mean,
+    /// PixlRGB's luma (`multi::luma_of`), as the mask holds match.
+    Weighted,
+}
+
+/// A node's block searches between frames of its window, each kept in the
+/// caller's cache under the two frames' keys, the luma, size, block, radius
+/// and the device that searched: a device's sums need not round as the CPU's,
+/// so neither reads the other's.
+pub(crate) struct Flows {
+    luma: Luma,
+    /// 0 the CPU, else the session's number.
+    device: u64,
+    size: [u32; 2],
+    block: u32,
+    search: i32,
+    /// The searches the cache held, and those asked for.
+    pub(crate) held: u32,
+    pub(crate) of: u32,
+}
+
+impl Flows {
+    /// `device`'s searches of `luma`, none asked for yet.
+    pub(crate) fn new(luma: Luma, device: u64, size: [u32; 2], block: u32, search: i32) -> Flows {
+        Flows {
+            luma,
+            device,
+            size,
+            block,
+            search,
+            held: 0,
+            of: 0,
+        }
+    }
+
+    /// Where the search from frame `a` to frame `b` is kept, both places among
+    /// the port 0 inputs of `read`; none where `read` has no such frame.
+    pub(crate) fn key(&self, read: &[(usize, NodeKey)], pair: [usize; 2]) -> Option<NodeKey> {
+        let frame = |at: usize| read.iter().filter(|r| r.0 == 0).nth(at).map(|r| r.1);
+        let [a, b] = pair.map(frame);
+        let stated = [self.size[0], self.size[1], self.block, self.search as u32];
+        let payload: Vec<u8> = stated.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let kind = match self.luma {
+            Luma::Mean => "Flow.mean",
+            Luma::Weighted => "Flow.weighted",
+        };
+        let (full, span) = (Rational::raw(1, 1), RenderSpan::Instant);
+        let frames = [(0, a?), (0, b?)];
+        Some(NodeKey::of(
+            kind,
+            &payload,
+            &[],
+            &frames,
+            None,
+            full,
+            span,
+            None,
+            self.device,
+            None,
+        ))
+    }
+
+    /// The CPU's search for `pair`: the cache's, else what `find` makes, kept.
+    pub(crate) fn between(
+        &mut self,
+        cache: Option<&RenderCache>,
+        read: &[(usize, NodeKey)],
+        pair: [usize; 2],
+        find: impl FnOnce() -> Result<Vec<[i32; 2]>, PixlError>,
+    ) -> Result<Arc<Vec<[i32; 2]>>, PixlError> {
+        self.of += 1;
+        let kept = cache.zip(self.key(read, pair));
+        let held = kept.and_then(|(c, key)| c.state(&key)?.downcast::<Vec<[i32; 2]>>().ok());
+        if let Some(flow) = held {
+            self.held += 1;
+            return Ok(flow);
+        }
+        let flow = Arc::new(find()?);
+        if let Some((cache, key)) = kept {
+            let bytes = std::mem::size_of_val(flow.as_slice());
+            cache.put_state(key, flow.clone(), bytes);
+        }
+        Ok(flow)
+    }
+
+    /// The report's line, where the cache held a search.
+    pub(crate) fn line(&self) -> Option<String> {
+        (self.held > 0).then(|| format!("the cache kept {} of {} searches", self.held, self.of))
+    }
+}
 
 /// The most frames a window may hold (over two minutes at 30 a second): every
 /// one is planned, and its picture held, at once.

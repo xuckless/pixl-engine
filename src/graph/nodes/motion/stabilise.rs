@@ -6,7 +6,7 @@
 //! PixlRGB; the path starts at the window's first frame.
 use serde::{Deserialize, Serialize};
 
-use super::{images, proxy_px, rgb3_of, same_size, window_times};
+use super::{Flows, Luma, images, proxy_px, rgb3_of, same_size, window_times};
 use crate::clipfx::{block_flow, correction_path};
 use crate::error::PixlError;
 use crate::graph::nodes::transform3::IDENTITY;
@@ -73,22 +73,27 @@ impl Op for Stabilise {
             .map(|f| rgb3_of(f))
             .collect::<Result<Vec<_>, _>>()?;
         let mut path = vec![[0f32; 2]];
-        for [a, b] in rgbs.array_windows() {
+        let size = [first.rect.width, first.rect.height];
+        let mut flows = Flows::new(Luma::Mean, 0, size, self.block, self.search);
+        for (k, [a, b]) in rgbs.array_windows().enumerate() {
             cx.cancel.check(&cx.field)?;
-            let flow = block_flow(
-                a,
-                b,
-                first.rect.width,
-                first.rect.height,
-                self.block,
-                self.search,
-                cx.threads.workers(),
-                cx.cancel,
-            )?;
+            let flow = flows.between(cx.cache, cx.read, [k, k + 1], || {
+                block_flow(
+                    a,
+                    b,
+                    size[0],
+                    size[1],
+                    self.block,
+                    self.search,
+                    cx.threads.workers(),
+                    cx.cancel,
+                )
+            })?;
             let s = dominant_shift(&flow);
             let last = path[path.len() - 1];
             path.push([last[0] + s[0] as f32, last[1] + s[1] as f32]);
         }
+        cx.detail = flows.line();
         let c = correction_path(&path, self.smoothing)[path.len() - 1];
         let mut m = IDENTITY;
         // A Transform is in canvas pixels; the frames are the render's.

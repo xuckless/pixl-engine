@@ -10004,5 +10004,136 @@ fn a_scenes_smaller_builds_draw_as_the_full_one() {
         let own = bits(&fresh, name, nodes.clone());
         let whole = bits(&full, name, nodes);
         assert!(own == whole, "{name}");
+/// The shifts a device's flow found stay on the device: a second frame of one
+/// pair searches nothing and makes the bits a render with no cache makes, as
+/// does a window of masks under another follower.
+#[test]
+fn a_kept_flow_changes_no_sample() {
+    let Some(s) = open() else { return };
+    let second = Time {
+        ticks: 1,
+        timescale: 1,
+    };
+    let pictured = picture(4, 0.0);
+    let cache = RenderCache::new(1 << 26);
+    let half = |n: i64| Time {
+        ticks: n,
+        timescale: 4,
+    };
+    // A picture that slides 3 pixels over the first second.
+    let request = |kind: NodeKind,
+                   inputs: &[(&str, u64)],
+                   at: Time,
+                   cache: Option<Arc<RenderCache>>| {
+        let key = |at: i64, value: f64| Key {
+            at: Time {
+                ticks: at,
+                timescale: 1,
+            },
+            value,
+            interp: Interp::Linear,
+        };
+        let nodes = vec![
+            node(
+                1,
+                NodeKind::PixelSource(PixelSource {
+                    key: "a".into(),
+                    colour: PixelColour::WorkingLinear { peak_nits: 1000.0 },
+                    range: SignalRange::Full,
+                    alpha: PixelAlpha::Straight,
+                }),
+                &[],
+            ),
+            node_curves(
+                2,
+                NodeKind::Transform3(transform3::Transform3 {
+                    translate: [0.0; 3],
+                    rotate: [0.0; 3],
+                    scale: [1.0; 3],
+                    anchor: [0.0; 3],
+                }),
+                &[],
+                vec![ParamCurve {
+                    path: "/translate/0".into(),
+                    curve: Curve::Keys(vec![key(0, 0.0), key(1, 3.0)]),
+                }],
+            ),
+            node(
+                3,
+                NodeKind::Place(place::Place {
+                    resampler: Resampler::Nearest,
+                }),
+                &[("image", 1), ("transform", 2)],
+            ),
+            node(
+                4,
+                NodeKind::AlphaToPlane(alpha_to_plane::AlphaToPlane {}),
+                &[("image", 1)],
+            ),
+            node(5, kind, inputs),
+        ];
+        let Placement::Gpu(gpu) = on(&s) else {
+            panic!("on() is a whole-GPU placement");
+        };
+        let placement = Placement::PerNode {
+            gpu,
+            cpu_nodes: vec![Uid(1)],
+        };
+        let mut req = request_at(graph(nodes, 5), placement, at);
+        req.resources.pixels.insert("a".into(), pictured.clone());
+        req.cache = cache;
+        req
+    };
+    let made = |req: RenderRequest| {
+        let report = pixl_engine::graph::render(req).expect("renders");
+        let bits: Vec<u32> = match &report.outputs[0].1 {
+            Value::Image(img) => img.rgb.cpu().expect("read back"),
+            Value::Plane(p) => &p.data[..],
+            other => panic!("{other:?}"),
+        }
+        .iter()
+        .map(|v| v.to_bits())
+        .collect();
+        let line = report.nodes.iter().find(|n| n.uid == Uid(5));
+        (bits, line.and_then(|n| n.detail.clone()))
+    };
+    let flow = || {
+        NodeKind::FlowFrames(flow_frames::FlowFrames {
+            rate: FrameRate::new(1, 1).expect("a rate"),
+            last: second,
+            block: 8,
+            search: 4,
+        })
+    };
+    let transport = |alpha_pass| {
+        NodeKind::MaskTransport(mask_transport::MaskTransport {
+            frames: 3,
+            step: second,
+            flow_block: 8,
+            search: 4,
+            alpha_pass,
+            alpha_cut: 0.3,
+        })
+    };
+    let rows = [
+        ("flow", flow(), vec![("source", 3)], half(1), flow(), half(3), 1),
+        (
+            "transport",
+            transport(0.8),
+            vec![("frames", 3), ("mask", 4)],
+            half(4),
+            transport(0.5),
+            half(4),
+            2,
+        ),
+    ];
+    for (name, first, inputs, at, then, later, searches) in rows {
+        let cold = made(request(first.clone(), &inputs, at, Some(cache.clone())));
+        assert_eq!(cold, made(request(first, &inputs, at, None)), "{name}");
+        let warm = made(request(then.clone(), &inputs, later, Some(cache.clone())));
+        let fresh = made(request(then, &inputs, later, None));
+        assert_eq!(warm.0, fresh.0, "{name}");
+        let line = format!("the cache kept {searches} of {searches} searches");
+        assert_eq!(warm.1, Some(line), "{name}");
     }
 }
