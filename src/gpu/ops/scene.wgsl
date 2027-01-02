@@ -1032,12 +1032,13 @@ fn body(t: u32, _x: i32, _y: i32) {
                 let r = scene_records() + (mark - SCENE_ID) * SCENE_CARD_RECORD;
                 // Asked only by what the lists hold here, and by a map,
                 // whose value it is: worked out from the triangle found, as a
-                // list's is.
+                // list's is. A tile that lists nothing, the usual one where
+                // the card draws, reads the marks and shades, no more.
                 if (first < last || scene_mode() == 3u) {
                     let g = scene_card_edges(r, vec2<f32>(tile * SCENE_TILE));
                     depth[s] = scene_hit(r, g, scene_values(g, corner + scene_tap(four + s))).depth;
+                    numbers[s] = src1[r + 18u];
                 }
-                numbers[s] = src1[r + 18u];
                 nearest[s] = r;
                 found[s] = true;
                 carded[s] = true;
