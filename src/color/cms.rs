@@ -47,6 +47,7 @@
 //! (`held`) and read after that, so a frame builds no profile for it.
 //! Nothing a caller passes is held.
 
+use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use lcms2::{
@@ -56,6 +57,8 @@ use lcms2::{
 
 use crate::color::{Cicp, ColourSpaceRef, RenderingIntent, Resolved, pixlrgb};
 use crate::error::PixlError;
+use crate::frame::{FrameSample, Scale};
+use crate::graph::nodes::pixel_source::SignalRange;
 use crate::graph::{NodeKey, RenderCache, RenderSpan};
 use crate::par;
 use crate::request::Depth;
@@ -1701,7 +1704,7 @@ mod lcms {
 /// One tone-curve stage, evaluated as `cmsEvalToneCurveFloat` evaluates a
 /// single-segment parametric curve: the `f32` promoted to `f64`, checked
 /// against the segment's domain, the formula in `f64`, back to `f32`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Curve {
     /// Type 1 (`X^g`) or its reverse, type −1 (`X^(1/g)`). A negative input is
     /// carried through when `g` is 1 and sent to 0 otherwise.
@@ -1819,6 +1822,32 @@ impl Analytic {
             *v = self.decode.eval(*v);
         }
         self.matrix_of(px);
+    }
+
+    /// [`Analytic::to_matrix`] of eight RGB pixels, for a move out of linear
+    /// light: its decode hands on what lies inside the curve's domain and
+    /// answers the domain's floor for the rest.
+    #[inline]
+    fn matrixed(&self, px: &[[f32; 3]; 8]) -> [[f32; 3]; 8] {
+        let v = px.map(|p| {
+            p.map(|x| {
+                let r = f64::from(x);
+                if r > lcms::MINUS_INF && r <= lcms::PLUS_INF {
+                    x
+                } else {
+                    lcms::MINUS_INF as f32
+                }
+            })
+        });
+        match self.matrix {
+            // `EvaluateMatrix`'s running sum from zero, as `matrix_of`.
+            Stage::Joined(Some(m)) => v.map(|p| {
+                let p = p.map(f64::from);
+                m.map(|row| (0.0 + p[0] * row[0] + p[1] * row[1] + p[2] * row[2]) as f32)
+            }),
+            // A grey move has one channel and does not come here.
+            Stage::Joined(None) | Stage::Grey => v,
+        }
     }
 
     /// The matrix and the output curve, on samples already through the
@@ -3006,23 +3035,26 @@ fn analytic_egress(a: &Analytic, src: &[f32], depth: Depth, out: &mut [u8], thre
     let ch = a.channels();
     match depth {
         Depth::Eight => {
-            let steps = Steps::of(a.encode);
-            let steps = &steps;
-            // From linear light, as most pictures come: the matrix alone.
-            if let (Curve::Gamma { g: 1.0, .. }, Stage::Joined(Some(m))) = (a.decode, &a.matrix) {
+            let steps = Steps::of(a.encode, Pack::Lcms);
+            let steps = &*steps;
+            // From linear light, as most pictures come: the matrix alone,
+            // eight pixels at a time, a pixel like the one before it copied.
+            if let (Curve::Gamma { g: 1.0, .. }, Stage::Joined(_)) = (a.decode, &a.matrix) {
                 return par::for_each_run(out, 3, threads, |first, run| {
                     let src = src[first * 3..].as_chunks::<3>().0;
-                    for (px, s) in run.as_chunks_mut::<3>().0.iter_mut().zip(src) {
-                        let v = s.map(f64::from);
-                        let held = |v: &f64| *v > lcms::MINUS_INF && *v <= lcms::PLUS_INF;
-                        let to = if v.iter().all(held) {
-                            m.map(|row| (v[0] * row[0] + v[1] * row[1] + v[2] * row[2]) as f32)
-                        } else {
-                            let mut to = *s;
-                            a.to_matrix(&mut to);
-                            to
-                        };
-                        *px = to.map(|v| steps.code(v));
+                    let mut last = None;
+                    for (out, block) in run.as_chunks_mut::<3>().0.chunks_mut(8).zip(src.chunks(8))
+                    {
+                        let mut px = [[0f32; 3]; 8];
+                        px[..block.len()].copy_from_slice(block);
+                        for ((o, s), m) in out.iter_mut().zip(block).zip(a.matrixed(&px)) {
+                            let key = s.map(f32::to_bits);
+                            *o = match last {
+                                Some((of, codes)) if of == key => codes,
+                                _ => m.map(|v| steps.code(v)),
+                            };
+                            last = Some((key, *o));
+                        }
                     }
                 });
             }
@@ -3069,32 +3101,51 @@ fn analytic_egress(a: &Analytic, src: &[f32], depth: Depth, out: &mut [u8], thre
     }
 }
 
-/// The 8-bit code lcms2 packs an output curve's value into, as a function of
-/// the curve's `f32` input: `FROM_16_TO_8(_cmsQuickSaturateWord(curve(m) ×
-/// 65535))`.
-#[inline]
-fn code8(curve: Curve, m: f32) -> u8 {
-    lcms::from_16_to_8(lcms::quick_saturate_word(curve.eval(m) as f64 * 65535.0))
+/// What rounds an output curve's value into an 8-bit code.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pack {
+    /// As Little CMS packs it into a file ([`pack8`]).
+    Lcms,
+    /// As a frame of this range rounds it, held to `0..=1` first.
+    Frame(SignalRange),
 }
 
-/// [`code8`] as the 255 inputs at which it steps up, found once per egress
-/// by bisection over `f32` bit patterns with `code8` itself; a sample's code
-/// is then how many steps lie at or below it: those below the inputs that share
-/// its sign, exponent and first [`STEP_BITS`] bits, from a table, and one
-/// comparison or two instead of a `pow`.
+impl Pack {
+    #[inline]
+    fn code(self, v: f32) -> u8 {
+        match self {
+            Pack::Lcms => pack8(v),
+            Pack::Frame(range) => {
+                Scale::of(FrameSample::U8, range, false).code(v.clamp(0.0, 1.0), 0.0) as u8
+            }
+        }
+    }
+}
+
+/// `pack.code(curve.eval(m))` as the inputs at which it steps up, found by
+/// bisection over `f32` bit patterns with that function itself; a sample's code
+/// is then the code of 0 and how many steps lie at or below it: those below the
+/// inputs that share its sign, exponent and first [`STEP_BITS`] bits, from a
+/// table, and one comparison or two instead of a `pow`.
 ///
-/// Exact because `code8` is non-decreasing inside the curve's domain: every
+/// Exact because the function is non-decreasing inside the curve's domain: every
 /// stage is (the curves' `pow` runs on inputs that are distinct `f32`s, whose
 /// results lie millions of `f64` ulps apart, far beyond `pow`'s half-ulp
 /// error; the sRGB reverse steps *up* where its toe meets its power segment;
-/// rounding, `_cmsQuickSaturateWord` and `FROM_16_TO_8` are monotone). It is
-/// 0 for every input at or below 0. Outside the domain lcms2 gives the
-/// segment's floor rather than anything monotone, so an input there is
-/// evaluated directly. `tests::an_eight_bit_step_is_exactly_the_code` checks
-/// every input within 4096 `f32`s of every step.
+/// both packings' rounding is monotone). It is the code of 0 for every input
+/// at or below 0. Outside the domain lcms2 gives the segment's floor rather
+/// than anything monotone, so an input there is evaluated directly.
+/// `tests::an_eight_bit_step_is_exactly_the_code` checks every input within
+/// 4096 `f32`s of every step.
+#[derive(Debug, Clone)]
 struct Steps {
     curve: Curve,
-    /// The steps, and an infinity that no input in the domain reaches.
+    pack: Pack,
+    /// The code of 0, and of everything above the last step.
+    start: u8,
+    end: u8,
+    /// The `end - start` steps, then infinities that no input in the domain
+    /// reaches.
     up: [f32; 256],
     /// From the first step's run of inputs on, how many steps lie at or below
     /// each run's first input.
@@ -3110,18 +3161,33 @@ fn step_run(m: f32) -> usize {
 }
 
 impl Steps {
-    fn of(curve: Curve) -> Steps {
-        // code8(0) is 0 and code8(PLUS_INF) is 255 for every curve here.
-        let top = (lcms::PLUS_INF as f32).to_bits();
-        let up = std::array::from_fn(|k| {
-            if k == 255 {
+    /// [`Steps::make`], kept for the process: constants of a curve and a
+    /// packing, and the curves are those of the spaces PIXL holds, so few.
+    fn of(curve: Curve, pack: Pack) -> Cow<'static, Steps> {
+        static KEPT: [OnceLock<Steps>; 24] = [const { OnceLock::new() }; 24];
+        for slot in &KEPT {
+            let steps = slot.get_or_init(|| Steps::make(curve, pack));
+            if steps.curve == curve && steps.pack == pack {
+                return Cow::Borrowed(steps);
+            }
+        }
+        Cow::Owned(Steps::make(curve, pack))
+    }
+
+    fn make(curve: Curve, pack: Pack) -> Steps {
+        let code = |m: f32| pack.code(curve.eval(m));
+        let top = lcms::PLUS_INF as f32;
+        let (start, end) = (code(0.0), code(top));
+        let count = usize::from(end - start);
+        let up: [f32; 256] = std::array::from_fn(|k| {
+            if k >= count {
                 return f32::INFINITY;
             }
-            let k = k as u8 + 1;
-            let (mut lo, mut hi) = (0u32, top);
+            let want = usize::from(start) + k + 1;
+            let (mut lo, mut hi) = (0u32, top.to_bits());
             while lo + 1 < hi {
                 let mid = lo + (hi - lo) / 2;
-                if code8(curve, f32::from_bits(mid)) >= k {
+                if usize::from(code(f32::from_bits(mid))) >= want {
                     hi = mid;
                 } else {
                     lo = mid;
@@ -3129,29 +3195,68 @@ impl Steps {
             }
             f32::from_bits(hi)
         });
-        let runs = (step_run(up[0])..=step_run(up[254]))
+        let runs = (step_run(up[0])..=step_run(up[count - 1]))
             .map(|run| {
                 let first = f32::from_bits((run as u32) << (f32::MANTISSA_DIGITS - 1 - STEP_BITS));
                 up.partition_point(|&t| t <= first) as u8
             })
             .collect();
-        Steps { curve, up, runs }
+        Steps {
+            curve,
+            pack,
+            start,
+            end,
+            up,
+            runs,
+        }
     }
 
     #[inline]
     fn code(&self, m: f32) -> u8 {
-        if m >= self.up[0] && m < self.up[254] {
-            let mut code = self.runs[step_run(m) - step_run(self.up[0])];
-            while m >= self.up[usize::from(code)] {
-                code += 1;
+        let last = self.up[usize::from(self.end - self.start) - 1];
+        if m >= self.up[0] && m < last {
+            let mut n = self.runs[step_run(m) - step_run(self.up[0])];
+            while m >= self.up[usize::from(n)] {
+                n += 1;
             }
-            return code;
+            return self.start + n;
         }
         let r = m as f64;
         if !(r > lcms::MINUS_INF && r <= lcms::PLUS_INF) {
-            return code8(self.curve, m);
+            return self.pack.code(self.curve.eval(m));
         }
-        if m < self.up[0] { 0 } else { 255 }
+        if m < self.up[0] { self.start } else { self.end }
+    }
+}
+
+/// A move out of linear light into the 8-bit codes of a frame: the matrix,
+/// then the output curve and the rounding, which are a table.
+pub(crate) struct FrameCodes {
+    to: Analytic,
+    steps: Cow<'static, Steps>,
+}
+
+impl FrameCodes {
+    /// Eight pixels after the matrix: what the other two take.
+    #[inline]
+    pub(crate) fn matrixed(&self, px: &[[f32; 3]; 8]) -> [[f32; 3]; 8] {
+        self.to.matrixed(px)
+    }
+
+    /// An opaque pixel's codes.
+    #[inline]
+    pub(crate) fn opaque(&self, m: [f32; 3]) -> [u8; 3] {
+        m.map(|v| self.steps.code(v))
+    }
+
+    /// The codes of a pixel whose encoded colour `alpha` multiplies before the
+    /// rounding: no table of the matrix's values holds that.
+    #[inline]
+    pub(crate) fn under(&self, m: [f32; 3], alpha: f32) -> [u8; 3] {
+        m.map(|v| {
+            let encoded = self.to.encode.eval(v).clamp(0.0, 1.0);
+            self.steps.pack.code(encoded * alpha)
+        })
     }
 }
 
@@ -3180,7 +3285,7 @@ fn from_order_key(k: i32) -> f32 {
 }
 
 /// How Little CMS packs an output curve's `f32` into an 8-bit code
-/// (as [`code8`]).
+/// (`FROM_16_TO_8(_cmsQuickSaturateWord(v × 65535))`).
 #[inline]
 fn pack8(v: f32) -> u8 {
     lcms::from_16_to_8(lcms::quick_saturate_word(v as f64 * 65535.0))
@@ -3586,6 +3691,25 @@ fn trc_tag(icc: &[u8], name: [u8; 4]) -> Option<TrcTag> {
             _ => Some(TrcTag::Table),
         },
         _ => None,
+    }
+}
+
+impl SpaceMove {
+    /// This move out of the working space with its rounding into a frame's
+    /// 8-bit codes of `range`, where it is a matrix and a curve of linear
+    /// light; `None` for any other, whose samples are made in floats.
+    pub(crate) fn frame_codes(&self, range: SignalRange) -> Option<FrameCodes> {
+        let How::Analytic(to) = &self.how else {
+            return None;
+        };
+        matches!(
+            (to.decode, &to.matrix),
+            (Curve::Gamma { g: 1.0, .. }, Stage::Joined(_))
+        )
+        .then(|| FrameCodes {
+            to: *to,
+            steps: Steps::of(to.encode, Pack::Frame(range)),
+        })
     }
 }
 
@@ -4451,21 +4575,32 @@ mod tests {
             z ^= z << 17;
             specials.push(((z >> 40) as f32 / (1u64 << 24) as f32) * 4.0 - 1.0);
         }
+        let packs = [
+            Pack::Lcms,
+            Pack::Frame(SignalRange::Full),
+            Pack::Frame(SignalRange::Limited),
+        ];
         for space in BUILT_IN_RGB.iter().chain([&ColourSpaceRef::GenericGray22]) {
             let Some(transfer) = Transfer::of(space) else {
                 panic!("{} is built in", space.name());
             };
             let curve = transfer.reversed();
-            let steps = Steps::of(curve);
-            for &t in &steps.up {
-                let b = t.to_bits();
-                for bits in b.saturating_sub(4096)..=b + 4096 {
-                    let m = f32::from_bits(bits);
-                    assert_eq!(steps.code(m), code8(curve, m), "{} at {m:e}", space.name());
+            for pack in packs {
+                let steps = Steps::of(curve, pack);
+                let same = |m: f32| {
+                    let want = pack.code(curve.eval(m));
+                    assert_eq!(steps.code(m), want, "{} {pack:?} at {m:e}", space.name());
+                };
+                for &t in &steps.up {
+                    let b = t.to_bits();
+                    for bits in b.saturating_sub(4096)..=b + 4096 {
+                        same(f32::from_bits(bits));
+                    }
                 }
-            }
-            for &m in &specials {
-                assert_eq!(steps.code(m), code8(curve, m), "{} at {m:e}", space.name());
+                specials.iter().for_each(|&m| same(m));
+                (0..=1.0f32.to_bits())
+                    .step_by(1009)
+                    .for_each(|bits| same(f32::from_bits(bits)));
             }
         }
     }
