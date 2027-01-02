@@ -831,7 +831,11 @@ mod tests {
         let mut model: Vec<(u8, usize, usize, u64)> = Vec::new();
         let shrink = |model: &mut Vec<(u8, usize, usize, u64)>, most: usize| {
             while model.iter().map(|e| e.2).sum::<usize>() > most {
-                let states = model.iter().filter(|e| e.1 == 1).map(|e| e.2).sum::<usize>();
+                let states = model
+                    .iter()
+                    .filter(|e| e.1 == 1)
+                    .map(|e| e.2)
+                    .sum::<usize>();
                 let has = |c| model.iter().any(|e| e.1 == c);
                 let only_outputs = has(0) && has(1) && states <= most / STATES_SHARE;
                 let oldest = model

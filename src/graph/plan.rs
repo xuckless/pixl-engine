@@ -1869,7 +1869,7 @@ impl<'r> Run<'r> {
             NodeKey::of(
                 i.kind,
                 &i.payload,
-                &s.outside,
+                s.outside,
                 read,
                 rect,
                 scale,
@@ -1938,7 +1938,7 @@ impl<'r> Run<'r> {
                     field: &field,
                     on_gpu: on_gpu(n),
                     device_id: s.device_id,
-                    outside: &s.outside,
+                    outside: s.outside,
                     scale,
                     frame,
                     under: stills[m],
