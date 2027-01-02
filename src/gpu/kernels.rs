@@ -16,7 +16,7 @@ use super::spec::{
     BACKDROP_MIX, BOXES, Build, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST,
     FRAME_PACK, FRAME_UNPACK, FRAMING, GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec,
     PATH_SHAPE_WORDS, PLACE, PLANE_ALGEBRA, PLANE_OFFSET, POLYGON, Pack, ParityClass, RAMP,
-    RESAMPLE, SET_ALPHA, SOLID, STAMPS, Sampler, TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID,
+    RESAMPLE, RUN_GROUND, SET_ALPHA, SOLID, STAMPS, Sampler, TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID,
     WEIGHTED_SUM, WIPE, kernel_word, lies_plain,
 };
 use super::{GpuBuffer, GpuFrame, GpuSample, Program, WORKGROUP, Way, mask, paint};
@@ -496,7 +496,8 @@ pub struct PathStep {
 /// One layer laid on the output by the `stamps` kernel: a picture through a
 /// plane's map, or read at the pixel as `Composite` reads it; a run of these on
 /// one picture is one dispatch (`device::Recorder::stamp`). Where the picture
-/// it lies on is not taken over (`GpuWork::onto`), the run starts from it.
+/// it lies on is not taken over (`GpuWork::onto`), the run starts from it; a
+/// flat colour there is stated to the run ([`GpuWork::ground`]).
 pub struct StampStep {
     /// The picture laid.
     pub from: Buf,
@@ -516,6 +517,31 @@ pub struct StampStep {
 /// A picture or a plane a run reads: its buffer and its descriptor.
 pub(crate) type Source = (Arc<GpuBuffer>, [u32; 7]);
 
+/// What a run starts from.
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))] // no recorder reads it
+pub(crate) enum Base {
+    /// None stated: it draws on what the picture drawn on holds.
+    Nothing,
+    /// An opaque colour (linear PixlRGB) at every pixel, no buffer bound.
+    Colour([f32; 3]),
+    /// This picture, at every pixel.
+    Picture(Source),
+}
+
+impl Base {
+    /// A colour written where a dispatch's header states it ([`RUN_GROUND`]).
+    pub(crate) fn state(&self, header: &mut [u32]) {
+        if let Base::Colour([r, g, b]) = *self {
+            header[RUN_GROUND..RUN_GROUND + 4].copy_from_slice(&[
+                r.to_bits(),
+                g.to_bits(),
+                b.to_bits(),
+                1,
+            ]);
+        }
+    }
+}
+
 /// One [`StampStep`] as the recorder takes it, its buffers found.
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))] // no recorder reads it
 pub(crate) struct Layer<'a> {
@@ -523,7 +549,7 @@ pub(crate) struct Layer<'a> {
     pub on: &'a Arc<GpuBuffer>,
     pub head: [u32; 7],
     /// What `on` starts from where it holds nothing yet.
-    pub base: Option<Source>,
+    pub base: Base,
     pub from: Source,
     pub mask: Option<Source>,
     /// [`StampStep::record`].
@@ -614,6 +640,9 @@ pub struct GpuWork {
     /// The raster input the output starts as, before the steps: its own buffer
     /// when nothing else reads it, a copy otherwise.
     pub onto: Option<usize>,
+    /// The raster input that is an opaque flat colour, not made (`plan.rs`),
+    /// and that colour: what reads it starts from the colour.
+    pub ground: Option<(usize, [f32; 3])>,
 }
 
 impl GpuWork {
@@ -627,6 +656,7 @@ impl GpuWork {
             steps: Vec::new(),
             count: None,
             onto: None,
+            ground: None,
         }
     }
 
@@ -841,16 +871,26 @@ pub(crate) fn solid(
     s: &crate::graph::nodes::solid::Solid,
     _cx: &GpuCx,
 ) -> Result<GpuKernel, PixlError> {
-    let fields = SOLID.pack().v3("rgb", s.rgb).f("alpha", s.alpha);
     Ok(GpuWork::one(
-        Layout::Image {
-            channels: 3,
-            alpha: s.alpha != 1.0,
-            colour: s.colour,
-            basis: Basis::WORKING,
-        },
-        step(&SOLID, Buf::Output, [None, None, None], fields)?,
+        solid_layout(s),
+        solid_step(s.rgb, s.alpha)?,
     ))
+}
+
+/// A `Solid`'s picture on the device.
+pub(crate) fn solid_layout(s: &crate::graph::nodes::solid::Solid) -> Layout {
+    Layout::Image {
+        channels: 3,
+        alpha: s.alpha != 1.0,
+        colour: s.colour,
+        basis: Basis::WORKING,
+    }
+}
+
+/// `rgb` at `alpha` over all of the output.
+pub(super) fn solid_step(rgb: [f32; 3], alpha: f32) -> Result<KernelStep, PixlError> {
+    let fields = SOLID.pack().v3("rgb", rgb).f("alpha", alpha);
+    step(&SOLID, Buf::Output, [None, None, None], fields)
 }
 
 pub(crate) fn boxes(

@@ -1433,6 +1433,14 @@ never on their own.
     picture never does: its alpha is a sum of weights that need not come to 1.
   - Where `under` is not the picture drawn on, the run starts from it (slot
     0) and lays every tile, in place of a copy before it.
+  - *A flat ground is not made.* A `Solid` of alpha 1 under a `Composite`,
+    `Sprites` or `Boxes`, over all that node is made on, read by nothing else
+    (no output, no pin, not kept whole by the cache) and with validation off:
+    the run, and `Boxes`' dispatch, start from its colour, stated in the
+    dispatch's header with no buffer bound (`spec::RUN_GROUND`), and lay every
+    tile. Neither the `solid` pass nor a read of it happens; its report says
+    "drawn with its reader". Where the reader lays nothing, the colour is
+    filled into its picture. The samples are those of the ground made apart.
   - A dispatch that neither binds the run's picture nor writes one it reads (a
     mask made between two layers) is queued ahead of it and does not end it.
     Any other dispatch, a write of a buffer it draws or reads, a readback or a

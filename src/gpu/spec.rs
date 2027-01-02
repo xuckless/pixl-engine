@@ -1678,6 +1678,12 @@ pub(crate) static PLACE: OpSpec = OpSpec {
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))] // the device's layout
 pub(crate) const STAMP_SOURCES: usize = 6;
 
+/// The header word a run of tiles (`tpl_tiles.wgsl`) reads the flat colour it
+/// starts from at: its red, green and blue, then 1. They lie where the third
+/// source's descriptor does, which no such run binds; all 0 where none is
+/// stated.
+pub(crate) const RUN_GROUND: usize = 22;
+
 /// A run of layers laid on one picture: `Composite`s, their `over` read at the
 /// pixel or a `Place` that is not made by itself.
 pub(crate) static STAMPS: OpSpec = OpSpec {

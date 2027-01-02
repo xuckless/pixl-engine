@@ -11,7 +11,7 @@ use wgpu::util::DeviceExt;
 
 use super::card::{self, Targets};
 use super::kernels::Edges;
-use super::kernels::{Layer, PathInk, PathStep, PathWords, Source, paths_build, stamps_build};
+use super::kernels::{Base, Layer, PathInk, PathStep, PathWords, Source, paths_build, stamps_build};
 use super::mirror::{self, Pipe};
 use super::pipelines::{self, Layouts, Pipelines, Runs};
 use super::spec::{self, GRAPH_HEADER, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS};
@@ -887,16 +887,15 @@ enum RunOf {
         head: [u32; 7],
         /// The pictures and planes bound, slot k after the picture drawn on.
         sources: Vec<Source>,
-        /// Whether the run starts from slot 0 in place of the picture drawn
-        /// on.
-        based: bool,
+        /// What the run starts from; a picture is slot 0.
+        base: Base,
     },
     /// Document paths (`tpl_paths.wgsl`).
     Paths {
         /// The picture's descriptor.
         head: [u32; 7],
-        /// The picture the run starts from in place of the one drawn on.
-        base: Option<Source>,
+        /// What the run starts from.
+        base: Base,
         from: PathSource,
     },
 }
@@ -1017,7 +1016,14 @@ impl Run {
     fn sources(&self) -> &[Source] {
         match &self.of {
             RunOf::Stamps { sources, .. } => sources,
-            RunOf::Paths { base, .. } => base.as_slice(),
+            RunOf::Paths {
+                base: Base::Picture(picture),
+                ..
+            } => std::slice::from_ref(picture),
+            RunOf::Paths {
+                base: Base::Nothing | Base::Colour(_),
+                ..
+            } => &[],
         }
     }
 
@@ -1344,6 +1350,10 @@ impl Recorder {
             hides,
         } = layer;
         let reads = [Some(&from), mask.as_ref()];
+        let first = match &base {
+            Base::Picture(picture) => Some(picture.clone()),
+            Base::Nothing | Base::Colour(_) => None,
+        };
         let mut run = self.run_on(
             on,
             // Its record, and the run's own words before the records.
@@ -1362,8 +1372,8 @@ impl Recorder {
             },
             || RunOf::Stamps {
                 head,
-                based: base.is_some(),
-                sources: base.clone().into_iter().collect(),
+                sources: first.into_iter().collect(),
+                base,
             },
         )?;
         let mut record = record.to_vec();
@@ -1461,7 +1471,7 @@ impl Recorder {
     /// uploads.
     pub(crate) fn path(
         &mut self,
-        (on, base): (&Arc<GpuBuffer>, Option<Source>),
+        (on, base): (&Arc<GpuBuffer>, Base),
         head: [u32; 7],
         step: PathStep,
         area: [u32; 4],
@@ -1549,13 +1559,17 @@ impl Recorder {
         let mut words = vec![0];
         // Whether every tile is laid: the picture holds nothing yet.
         let every;
+        // What the run starts from, where the header states it.
+        let ground;
         let (spec, build, family, fields, sources) = match run.of {
             RunOf::Stamps {
                 head,
                 sources,
-                based,
+                base,
             } => {
-                every = based;
+                every = !matches!(base, Base::Nothing);
+                let based = matches!(base, Base::Picture(_));
+                ground = base;
                 words.extend(head);
                 // No source stated in the family's places, and the word that
                 // is always 0.
@@ -1569,13 +1583,19 @@ impl Recorder {
                 (&STAMPS, build, Family::Tiles, fields, sources)
             }
             RunOf::Paths { head, base, from } => {
-                every = base.is_some();
+                every = !matches!(base, Base::Nothing);
                 words.extend(head);
                 // The paths' words are no picture; the one the run starts from
                 // (none: zeros); the third source and the word that is always 0.
                 words.extend([0; 7]);
-                words.extend(base.as_ref().map_or([0; 7], |b| b.1));
+                let picture = match &base {
+                    Base::Picture(picture) => Some(picture),
+                    Base::Nothing | Base::Colour(_) => None,
+                };
+                words.extend(picture.map_or([0; 7], |p| p.1));
                 words.extend([0; 8]);
+                let picture = picture.map(|p| p.0.clone());
+                ground = base;
                 let from = match from {
                     PathSource::Shelf(shelf) => {
                         // The queue stages them until a submit.
@@ -1588,12 +1608,13 @@ impl Recorder {
                         from
                     }
                 };
-                let sources = std::iter::once(from).chain(base.map(|b| b.0)).collect();
+                let sources = std::iter::once(from).chain(picture).collect();
                 let build = paths_build(&run.records);
                 (&PATHS, build, Family::Graph, Vec::new(), sources)
             }
         };
         debug_assert_eq!(words.len(), HEADER);
+        ground.state(&mut words);
         // The output's width and height.
         let across = words[3].div_ceil(RUN_TILE) as usize;
         let mut count = vec![0u32; across * words[4].div_ceil(RUN_TILE) as usize];

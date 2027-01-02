@@ -72,6 +72,8 @@
 
 ### Faster: the same picture
 
+* **On the GPU a flat ground costs no pass:** an opaque `Solid` under layers, sprites or boxes
+  is not made and not read; what lies on it starts from its colour.
 * **A changed node is named from its values**, not from a JSON text of it: a host that
   replaces a node of thousands of boxes each frame waits less.
 * **On the CPU:** layers, blurs, warps, liquify, video frames, optical flow, scenes' textures, shadow

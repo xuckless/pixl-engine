@@ -40,7 +40,7 @@ use crate::expr;
 use crate::gpu::exec::{Exec, Resident, Slot, Transfer, validation_on};
 use crate::gpu::kernels::{
     Buf, Drawn, Filed, GpuCx, GpuKernel, GpuWork, InkJob, Inked, Layout, PathInk, Stamp, Step, cut,
-    cut_layout, draws_path, grades, laid, refusal, resized,
+    cut_layout, draws_path, grades, laid, refusal, resized, solid_layout,
 };
 use crate::gpu::spec::{PATHS, ParityClass};
 use crate::held::Measured;
@@ -2393,6 +2393,10 @@ impl<'r> Run<'r> {
                 },
             );
         }
+        // Of each node, the opaque colour it is where it is not made: a
+        // `Solid` that one node alone reads, as what it lays on, whose run then
+        // starts from the colour.
+        let mut flat: Vec<Option<[f32; 3]>> = vec![None; len];
         // Each leaf's words, once its turn has come.
         let mut inks: Vec<Option<Inked>> = vec![None; len];
         // Those words before that: filed, or found in the cache, side by side,
@@ -2528,6 +2532,38 @@ impl<'r> Run<'r> {
                 for m in (0..len).rev() {
                     if let Some(r) = link[m].filter(|_| on_gpu(m)) {
                         rect[m] = rect[r];
+                    }
+                }
+                // The grounds, now every rectangle is the one its node is
+                // made on.
+                for r in 0..len {
+                    let lays = matches!(
+                        self.kind(&seen[r].i),
+                        NodeKind::Composite(_) | NodeKind::Sprites(_) | NodeKind::Boxes(_)
+                    );
+                    // The picture under is each one's first port.
+                    let Some(s) = port_of(r, composite::UNDER).filter(|_| lays) else {
+                        continue;
+                    };
+                    let NodeKind::Solid(solid) = self.kind(&seen[s].i) else {
+                        continue;
+                    };
+                    // It must be under all that its reader is made on, and
+                    // nothing else may want its picture: an output is a second
+                    // use, a pin a hit, and one kept whole is the cache's.
+                    let on_device = |k: usize| hits[k].is_none() && on_gpu(k);
+                    if solid.alpha == 1.0
+                        && on_device(r)
+                        && on_device(s)
+                        && !validation_on()
+                        && !unmade[r]
+                        && uses[r] > 0
+                        && uses[s] == 1
+                        && whole[s].is_none()
+                        && ext[s].zip(rect[r]).is_some_and(|(e, out)| e.intersect(out) == out)
+                    {
+                        flat[s] = Some(solid.rgb);
+                        unmade[s] = true;
                     }
                 }
                 // Every leaf's words, now its rectangle and its outline are
@@ -2825,6 +2861,12 @@ impl<'r> Run<'r> {
                                         detail = Some("drawn with its reader".into());
                                         (source.clone(), ParityClass::Warp)
                                     } else {
+                                        // The input that is a colour and no
+                                        // picture, by its place in `shapes`.
+                                        let ground = wired(i, of).find_map(|(s, m)| {
+                                            let k = shapes.iter().position(|p| p.0 == s.port)?;
+                                            Some((k, flat[m]?))
+                                        });
                                         let Some(t) = target else {
                                             return Err(PixlError::invariant(
                                                 &field,
@@ -2898,9 +2940,15 @@ impl<'r> Run<'r> {
                                         }
                                         if unmade[n] {
                                             // Not run: its readers draw from
-                                            // words.
+                                            // words, or start from its colour.
                                             detail = Some("drawn with its reader".into());
-                                            (x.unmade(out, i.op.output()), PATHS.parity)
+                                            let mut r = x.unmade(out, i.op.output());
+                                            if let NodeKind::Solid(s) = kind {
+                                                r.shape.layout = solid_layout(s);
+                                                (r, ParityClass::Exact)
+                                            } else {
+                                                (r, PATHS.parity)
+                                            }
                                         } else {
                                             let lay = match drawn {
                                                 Some(m) => stamps[m].take().map(Drawn::Stamp),
@@ -2943,12 +2991,15 @@ impl<'r> Run<'r> {
                                                     laid(c, &gcx, Some(lay))
                                                 }
                                             };
-                                            let work = match packed.map_err(|e| under(e, &field))? {
+                                            let mut work = match packed
+                                                .map_err(|e| under(e, &field))?
+                                            {
                                                 GpuKernel::Work(w) => w,
                                                 GpuKernel::None(why) => {
                                                     return Err(refusal(&field, i.kind, &why.0));
                                                 }
                                             };
+                                            work.ground = ground;
                                             keep &= !(passes[n] && work.one_pass());
                                             let made = brought[n].unwrap_or(out);
                                             let (r, class) = x.run(

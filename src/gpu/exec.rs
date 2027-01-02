@@ -18,9 +18,9 @@
 use std::sync::Arc;
 
 use super::kernels::{
-    Basis, Buf, GpuWork, Layer, Layout, Shape, Step, Threads, Upload, Words, frame_pack_fields,
+    Base, Basis, Buf, GpuWork, Layer, Layout, Shape, Step, Threads, Upload, Words, frame_pack_fields,
 };
-use super::spec::{CHECK, CHECK_RUN, FRAME_EGRESS, FRAME_PACK, PATHS, ParityClass};
+use super::spec::{CHECK, CHECK_RUN, FRAME_EGRESS, FRAME_PACK, PATHS, ParityClass, Template};
 use super::{GpuBuffer, GpuSession, Graded};
 use crate::cancel::Cancel;
 use crate::error::PixlError;
@@ -41,7 +41,7 @@ use super::device as dev;
 #[cfg(not(feature = "gpu"))]
 #[allow(dead_code)] // the stand-ins are never reached without a device
 mod dev {
-    use super::super::kernels::{Edges, Layer, PathStep, Source};
+    use super::super::kernels::{Base, Edges, Layer, PathStep};
     use super::super::spec::OpSpec;
     use super::super::{GpuBuffer, GpuFrame, GpuSession, Graded, Program};
     use crate::error::PixlError;
@@ -134,7 +134,7 @@ mod dev {
 
         pub(crate) fn path(
             &mut self,
-            _: (&Arc<GpuBuffer>, Option<Source>),
+            _: (&Arc<GpuBuffer>, Base),
             _: [u32; 7],
             _: PathStep,
             _: [u32; 4],
@@ -854,7 +854,11 @@ impl Exec {
         let lent = work
             .onto
             .filter(|&k| work.steps.is_empty() && inputs.get(k).is_some_and(|r| r.shape == output));
-        let held = taken.or(lent);
+        // A ground's input is no buffer: nothing takes it.
+        let held = match work.ground {
+            Some(_) => None,
+            None => taken.or(lent),
+        };
         let dst = Resident {
             buffer: match held {
                 Some(k) => inputs[k].buffer.clone(),
@@ -922,13 +926,29 @@ impl Exec {
             ]
             .map(|v| v as u32)
         };
-        // A picture that cannot be taken over is copied first, unless a run
-        // lays on it: that starts from it, in the same pass.
-        let mut base = None;
-        let copy = match (work.onto, held) {
-            (Some(k), None) => match work.steps.first() {
+        // A picture that cannot be taken over is copied first, and a ground
+        // filled, unless a run lays on it: that starts from it, in the same
+        // pass.
+        let runs = match work.steps.first() {
+            Some(Step::Stamp(_) | Step::Path(_)) => true,
+            Some(Step::Kernel(k)) => k.spec.template == Template::Boxes,
+            Some(_) | None => false,
+        };
+        let ground = work.ground;
+        let mut base = Base::Nothing;
+        let copy = match (ground, work.onto.filter(|_| held.is_none())) {
+            (Some((_, rgb)), _) if runs => {
+                base = Base::Colour(rgb);
+                None
+            }
+            (Some((_, rgb)), _) => Some(Step::Kernel(super::kernels::solid_step(rgb, 1.0)?)),
+            (None, Some(k)) => match work.steps.first() {
                 Some(Step::Stamp(_) | Step::Path(_)) => {
-                    base = Some(k);
+                    let (buffer, shape) = pick(&Buf::Input(k))?;
+                    base = Base::Picture((
+                        buffer.clone(),
+                        desc(shape.rect, shape.layout, field)?,
+                    ));
                     None
                 }
                 Some(_) | None => Some(Step::Kernel(super::kernels::cut(
@@ -936,7 +956,7 @@ impl Exec {
                     Buf::Output,
                 )?)),
             },
-            (Some(_), Some(_)) | (None, _) => None,
+            (None, None) => None,
         };
         for step in copy.into_iter().chain(work.steps) {
             cancel.check(field)?;
@@ -960,6 +980,10 @@ impl Exec {
                     for (slot, s) in k.sources.iter().enumerate() {
                         match s {
                             None => words.extend([0; 7]),
+                            // A ground is no buffer: nothing is bound.
+                            Some(Buf::Input(i)) if ground.is_some_and(|g| g.0 == *i) => {
+                                words.extend([0; 7]);
+                            }
                             Some(Buf::Frame(f)) => {
                                 words.extend(desc(dst_shape.rect, dst_shape.layout, field)?);
                                 sources[slot] = Some(dev::Bound::Frame(f));
@@ -977,6 +1001,8 @@ impl Exec {
                     }
                     words.push(0);
                     debug_assert_eq!(words.len(), dev::HEADER);
+                    // Only the step that starts the output takes it.
+                    std::mem::replace(&mut base, Base::Nothing).state(&mut words);
                     words.extend(&k.fields);
                     // Bytes are words, so they go through the binding of words.
                     let (dst_buf, flags) = match dst_shape.layout {
@@ -1017,7 +1043,7 @@ impl Exec {
                         head: desc(out, dst.shape.layout, field)?,
                         // Only the run's first layer starts it: a later run
                         // of the same node lies on what this one drew.
-                        base: base.take().map(|k| source(&Buf::Input(k))).transpose()?,
+                        base: std::mem::replace(&mut base, Base::Nothing),
                         from: source(&s.from)?,
                         mask: s.mask.as_ref().map(source).transpose()?,
                         record: &s.record,
@@ -1029,13 +1055,7 @@ impl Exec {
                     parity = parity.max(PATHS.parity);
                     let head = desc(out, dst.shape.layout, field)?;
                     let area = within(s.area);
-                    let base = match base.take() {
-                        Some(k) => {
-                            let (buffer, shape) = pick(&Buf::Input(k))?;
-                            Some((buffer.clone(), desc(shape.rect, shape.layout, field)?))
-                        }
-                        None => None,
-                    };
+                    let base = std::mem::replace(&mut base, Base::Nothing);
                     let bytes =
                         self.rec
                             .path((&dst.buffer, base), head, s, area, self.cache.as_deref())?;

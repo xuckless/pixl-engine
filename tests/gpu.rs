@@ -10056,3 +10056,143 @@ fn a_kept_flow_changes_no_sample() {
         assert_eq!(warm.1, Some(line), "{name}");
     }
 }
+
+/// An opaque `Solid` that one node alone lays on is not made: that node's run
+/// starts from its colour. The picture has the very bits of the one with the
+/// ground made apart (being an output too), whole and in a region, under
+/// paths, sprites, a placed picture, one wholly off the canvas and boxes.
+#[test]
+fn a_ground_not_made_draws_the_same() {
+    use pixl_engine::graph::nodes::boxes::{BoxShape, Boxes};
+    use pixl_engine::graph::nodes::sprites::{Sprite, Sprites};
+    let Some(s) = open() else { return };
+    let source = || {
+        let kind = NodeKind::PixelSource(PixelSource {
+            key: "a".into(),
+            colour: PixelColour::WorkingLinear { peak_nits: 1000.0 },
+            range: SignalRange::Full,
+            alpha: PixelAlpha::Straight,
+        });
+        node(2, kind, &[])
+    };
+    let lay = |id, under, over| {
+        let kind = NodeKind::Composite(composite::Composite {
+            blend: Blend {
+                mode: BlendMode::Normal,
+                space: GradeSpace::LinearWorking,
+            },
+            opacity: 0.7,
+        });
+        node(id, kind, &[("under", under), ("over", over)])
+    };
+    let placed = |x: f64| {
+        let transform = NodeKind::Transform3(transform3::Transform3 {
+            translate: [x, 3.5, 0.0],
+            rotate: [0.0, 0.0, 12.0],
+            scale: [0.6, 0.6, 1.0],
+            anchor: [0.0, 0.0, 0.0],
+        });
+        let place = NodeKind::Place(place::Place {
+            resampler: Resampler::Bilinear,
+        });
+        vec![
+            source(),
+            node(3, transform, &[]),
+            node(4, place, &[("image", 2), ("transform", 3)]),
+            lay(9, 1, 4),
+        ]
+    };
+    let fill = NodeKind::VectorFill(vector_fill::VectorFill {
+        canvas: [PW, PH],
+        paint: VectorPaint::Solid([0.9, 0.4, 0.1]),
+    });
+    let sprites = NodeKind::Sprites(Sprites {
+        width: PW,
+        height: PH,
+        resampler: Resampler::Bilinear,
+        sprites: vec![Sprite {
+            picture: 0,
+            part: None,
+            transform: [0.5, 0.0, 0.0, 0.5, 7.25, 9.0],
+            opacity: 0.8,
+        }],
+    });
+    let boxes = NodeKind::Boxes(Boxes {
+        width: PW,
+        height: PH,
+        boxes: vec![BoxShape {
+            rect: [5.5, 6.25, 40.0, 25.0],
+            radii: [4.0; 4],
+            fill: Some([0.8, 0.1, 0.3, 0.6]),
+            border: None,
+            shadow: None,
+        }],
+    });
+    // Each case: its ground's headroom, and its nodes over the ground (node 1),
+    // the last node 9.
+    let cases = [
+        (
+            "paths",
+            None,
+            vec![
+                path_rect(2),
+                node(3, fill.clone(), &[("geometry", 2)]),
+                lay(4, 1, 3),
+                node(
+                    5,
+                    NodeKind::PathLiteral(path_literal::PathLiteral { path: star_of(3) }),
+                    &[],
+                ),
+                node(6, fill, &[("geometry", 5)]),
+                lay(9, 4, 6),
+            ],
+        ),
+        (
+            "sprites",
+            Some(1000.0),
+            vec![source(), node(9, sprites, &[("under", 1), ("pictures", 2)])],
+        ),
+        ("placed", Some(1000.0), placed(11.0)),
+        ("off", Some(1000.0), placed(4000.0)),
+        ("boxes", None, vec![node(9, boxes, &[("under", 1)])]),
+    ];
+    for (name, headroom_nits, over) in cases {
+        let colour = ColourState {
+            headroom_nits,
+            ..sdr()
+        };
+        let ground = node(
+            1,
+            NodeKind::Solid(solid::Solid {
+                rect: Rect::new(0, 0, PW, PH),
+                rgb: [0.2, 0.3, 0.4],
+                alpha: 1.0,
+                colour,
+            }),
+            &[],
+        );
+        let nodes: Vec<Node> = std::iter::once(ground).chain(over).collect();
+        for roi in [None, Some(Rect::new(31, 14, 40, 29))] {
+            let request = |apart: bool| {
+                let mut req = request_at(graph(nodes.clone(), 9), on(&s), Time::ZERO);
+                req.roi = roi;
+                req.resources.pixels.insert("a".into(), picture(4, 0.4));
+                if apart {
+                    Arc::make_mut(&mut req.graph).outputs.push(Output {
+                        name: "ground".into(),
+                        from: Uid(1),
+                    });
+                    req.outputs.push("ground".into());
+                }
+                req
+            };
+            let folded = |nodes: &[(Uid, bool, bool)]| nodes.contains(&(Uid(1), true, false));
+            let (rgb, alpha, made) = drawn(request(false));
+            assert_eq!(folded(&made), !validated(), "{name} {roi:?}");
+            let (apart_rgb, apart_alpha, made) = drawn(request(true));
+            assert!(!folded(&made), "{name} {roi:?}");
+            assert!((rgb, alpha) == (apart_rgb, apart_alpha), "{name} {roi:?}");
+            check_requests(vec![(format!("ground_{name}"), request(false))]);
+        }
+    }
+}
