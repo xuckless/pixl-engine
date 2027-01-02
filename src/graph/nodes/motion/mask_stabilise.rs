@@ -62,8 +62,8 @@ impl Op for MaskStabilise {
         super::check_window(self.frames)?;
         check_flow("flow_block", self.flow_block, self.search)
     }
-    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Vec<Time> {
-        window_times(at, self.frames, self.step)
+    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Option<Vec<Time>> {
+        Some(window_times(at, self.frames, self.step))
     }
     fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
         Ok(cx.inputs_union())

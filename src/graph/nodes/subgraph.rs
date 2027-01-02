@@ -323,8 +323,8 @@ impl Op for Typed {
         self.of.reach(out, port, cx)
     }
 
-    fn reaches(&self, out: Rect, ports: &[usize], cx: &PlanCx) -> Vec<Reach> {
-        self.of.reaches(out, ports, cx)
+    fn reaches(&self, out: Rect, ports: &[usize], cx: &PlanCx, into: &mut Vec<Reach>) {
+        self.of.reaches(out, ports, cx, into);
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {
@@ -409,11 +409,13 @@ impl Op for Subgraph {
     }
 
     fn reach(&self, out: Rect, port: usize, cx: &PlanCx) -> Reach {
-        self.reaches(out, &[port], cx).pop().unwrap_or(Reach::Whole)
+        let mut one = Vec::with_capacity(1);
+        self.reaches(out, &[port], cx, &mut one);
+        one.pop().unwrap_or(Reach::Whole)
     }
 
     /// One inner plan answers every port.
-    fn reaches(&self, out: Rect, ports: &[usize], cx: &PlanCx) -> Vec<Reach> {
+    fn reaches(&self, out: Rect, ports: &[usize], cx: &PlanCx, into: &mut Vec<Reach>) {
         let (graph, resources) = self.bound(cx.resources, self.held_from_plan(cx));
         let req = self.request(
             graph,
@@ -430,17 +432,14 @@ impl Op for Subgraph {
         let report = self
             .output_uid()
             .and_then(|t| plan_only(&req, (t, cx.at), Some(out)).ok());
-        ports
-            .iter()
-            .map(|&port| match (&report, inputs.get(port)) {
-                (Some(report), Some((input, _))) => match report.rects.get(input) {
-                    Some(r) => Reach::Rect(*r),
-                    None => Reach::Rect(Rect::new(out.x, out.y, 0, 0)),
-                },
-                // The inner graph's render refuses what its plan did.
-                _ => Reach::Whole,
-            })
-            .collect()
+        into.extend(ports.iter().map(|&port| match (&report, inputs.get(port)) {
+            (Some(report), Some((input, _))) => match report.rects.get(input) {
+                Some(r) => Reach::Rect(*r),
+                None => Reach::Rect(Rect::new(out.x, out.y, 0, 0)),
+            },
+            // The inner graph's render refuses what its plan did.
+            _ => Reach::Whole,
+        }));
     }
 
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError> {

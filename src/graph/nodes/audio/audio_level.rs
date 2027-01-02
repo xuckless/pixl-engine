@@ -40,8 +40,8 @@ impl Op for AudioLevel {
         Ok(())
     }
 
-    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Vec<Time> {
-        vec![at - Time::from_seconds_f64(self.window / 2.0)]
+    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Option<Vec<Time>> {
+        Some(vec![at - Time::from_seconds_f64(self.window / 2.0)])
     }
 
     fn time_varying(&self) -> bool {

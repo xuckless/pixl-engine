@@ -29,7 +29,7 @@ use crate::graph::nodes::grade_ops::{GradeOps, hdr_scale, renamed};
 use crate::graph::nodes::pipeline::grade_probe::{self, GradeProbe, LayerPlane};
 use crate::graph::nodes::planes::window_of;
 use crate::graph::{
-    ColourState, NodeKey, PlanCx, PlanIn, PlaneRole, Rect, RenderCache, Uid, json_strings,
+    ColourState, Few, NodeKey, PlanCx, PlanIn, PlaneRole, Rect, RenderCache, Uid, json_strings,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -553,16 +553,17 @@ impl<'a> Grading<'a, '_> {
                 let (buf, shape) = made.get(&input.from).ok_or_else(missing)?;
                 inputs.push((port, buf.clone(), *shape));
             }
+            let known: Few<PlanIn> = inputs
+                .iter()
+                .map(|(port, ..)| PlanIn {
+                    port: *port,
+                    extent: Some(self.frame),
+                    value: None,
+                })
+                .collect();
             let cx = GpuCx {
                 plan: PlanCx {
-                    inputs: inputs
-                        .iter()
-                        .map(|(port, ..)| PlanIn {
-                            port: *port,
-                            extent: Some(self.frame),
-                            value: None,
-                        })
-                        .collect(),
+                    inputs: &known,
                     extent: Some(self.frame),
                     ..self.cx.plan
                 },

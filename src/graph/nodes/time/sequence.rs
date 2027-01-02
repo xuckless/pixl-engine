@@ -452,10 +452,10 @@ impl Op for Sequence {
         Ok(())
     }
 
-    fn times(&self, at: Time, port: usize, _span: crate::graph::RenderSpan) -> Vec<Time> {
+    fn times(&self, at: Time, port: usize, _span: crate::graph::RenderSpan) -> Option<Vec<Time>> {
         match self.clips.get(port) {
-            Some(c) if c.covers(at) => vec![at],
-            _ => Vec::new(),
+            Some(c) if c.covers(at) => None,
+            _ => Some(Vec::new()),
         }
     }
 

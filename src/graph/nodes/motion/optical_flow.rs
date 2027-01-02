@@ -61,8 +61,8 @@ impl Op for OpticalFlow {
         }
         super::check_flow("block", self.block, self.search)
     }
-    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Vec<Time> {
-        super::window_times(at, 2, self.step)
+    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Option<Vec<Time>> {
+        Some(super::window_times(at, 2, self.step))
     }
     fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
         Ok(cx.inputs_union())

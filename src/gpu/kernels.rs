@@ -3561,19 +3561,25 @@ mod tests {
     fn words_made_side_by_side_are_those_made_alone() {
         let (kinds, paths) = drawing(120);
         let resources = crate::graph::Resources::empty();
+        let read: Vec<[crate::graph::PlanIn; 1]> = paths
+            .iter()
+            .map(|path| {
+                [crate::graph::PlanIn {
+                    port: 0,
+                    extent: None,
+                    value: Some(path),
+                }]
+            })
+            .collect();
         let jobs: Vec<InkJob> = kinds
             .iter()
-            .zip(&paths)
-            .map(|(kind, path)| {
+            .zip(&read)
+            .map(|(kind, read)| {
                 let plan = PlanCx {
                     at: crate::time::Time::ZERO,
                     scale: Rational::raw(3, 2),
                     span: crate::graph::RenderSpan::Instant,
-                    inputs: vec![crate::graph::PlanIn {
-                        port: 0,
-                        extent: None,
-                        value: Some(path),
-                    }],
+                    inputs: read,
                     extent: None,
                     resources: &resources,
                     limits: None,
@@ -3621,7 +3627,7 @@ mod tests {
                     at: crate::time::Time::ZERO,
                     scale: Rational::raw(num, den),
                     span: crate::graph::RenderSpan::Instant,
-                    inputs: vec![crate::graph::PlanIn {
+                    inputs: &[crate::graph::PlanIn {
                         port: 0,
                         extent: None,
                         value: Some(path),

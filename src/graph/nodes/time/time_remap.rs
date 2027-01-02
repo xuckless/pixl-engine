@@ -46,11 +46,11 @@ impl Op for TimeRemap {
         Ok(())
     }
 
-    fn times(&self, _at: Time, _port: usize, _span: RenderSpan) -> Vec<Time> {
-        vec![Time::seconds(Rational {
+    fn times(&self, _at: Time, _port: usize, _span: RenderSpan) -> Option<Vec<Time>> {
+        Some(vec![Time::seconds(Rational {
             num: (self.seconds * FLICKS).round() as i64,
             den: FLICKS as i64,
-        })]
+        })])
     }
 
     fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
@@ -80,7 +80,9 @@ mod tests {
             let map = TimeRemap {
                 seconds: num as f64 / den as f64,
             };
-            let got = map.times(Time::ZERO, 0, RenderSpan::Instant);
+            let got = map
+                .times(Time::ZERO, 0, RenderSpan::Instant)
+                .expect("its own times");
             assert_eq!(got, [Time::seconds(Rational { num, den })]);
         }
     }

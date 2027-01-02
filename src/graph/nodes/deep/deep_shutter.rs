@@ -38,7 +38,7 @@ impl Op for DeepShutter {
             .map_err(|e| crate::graph::under(e, "shutter"))
     }
 
-    fn times(&self, at: Time, port: usize, span: RenderSpan) -> Vec<Time> {
+    fn times(&self, at: Time, port: usize, span: RenderSpan) -> Option<Vec<Time>> {
         self.shutter.times(at, port, span)
     }
 

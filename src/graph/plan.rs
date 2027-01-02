@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::cache::{Said, Verdict};
+use super::cache::{Keys, Said, Verdict};
 use super::curve::{self, Curve};
 use super::kind::Written;
 use super::nodes::composite;
@@ -37,7 +37,7 @@ use crate::gpu::kernels::{
     cut_layout, draws_path, grades, laid, refusal, resized,
 };
 use crate::gpu::spec::{PATHS, ParityClass};
-use crate::limits::{Cap, Limits};
+use crate::limits::Cap;
 use crate::par;
 use crate::request::{CheckReport, Resampler};
 use crate::resize::{ResizeWindow, resize_f32_with_alpha};
@@ -120,12 +120,12 @@ enum KindOf {
 
 /// One edge of an instance: the op's port, the producing instance (after
 /// wires; its place in `Run::insts`), and its value when it is a parameter
-/// (evaluated at plan).
+/// (evaluated at plan; most edges have none, so it lies apart).
 #[derive(Clone)]
 struct Src {
     port: usize,
     from: usize,
-    param: Option<Done>,
+    param: Option<Box<Done>>,
 }
 
 /// A node resolved at one time.
@@ -137,13 +137,21 @@ struct Inst<'g> {
     /// The digest of its payload, its curves' samples included.
     payload: [u8; 32],
     kind: &'static str,
-    srcs: Vec<Src>,
+    srcs: Few<Src>,
     kind_of: KindOf,
     /// Set when the node is a wire at this time: the instance it passes on,
     /// by its place in `Run::insts`.
     alias: Option<usize>,
     /// Its own parameters or op vary with time.
     varies: bool,
+}
+
+/// A node as it is made: its instance, the places it reads and what planning
+/// knows of them; a composite that hides its `under` is without that edge.
+struct Seen<'a, 'g> {
+    i: Rc<Inst<'g>>,
+    of: Cow<'a, [Option<usize>]>,
+    known: Cow<'a, [PlanIn<'a>]>,
 }
 
 /// An instance resolved as far as its edges, until what they read is built.
@@ -153,7 +161,7 @@ struct Draft<'g> {
     payload: [u8; 32],
     kind_of: KindOf,
     /// Each edge's port and what it reads.
-    edges: Vec<(usize, Spot)>,
+    edges: Few<(usize, Spot)>,
 }
 
 /// What `Run::draft` came to.
@@ -180,6 +188,18 @@ impl<T> Rows<T> {
     /// Close the row of what was pushed on `flat` since the last one.
     fn end(&mut self) {
         self.ends.push(self.flat.len());
+    }
+}
+
+impl Extents<'_> {
+    /// [`known`] of each node, every extent known.
+    fn known(&self) -> Rows<PlanIn<'_>> {
+        let mut rows = Rows::with_rows(self.order.len());
+        for (n, i) in self.order.iter().enumerate() {
+            rows.flat.extend(known(i, &self.places[n], &self.ext));
+            rows.end();
+        }
+        rows
     }
 }
 
@@ -299,7 +319,7 @@ pub(crate) fn plan_only(
 ) -> Result<PlanReport, PixlError> {
     let mut run = Run::new(req)?;
     let e = run.extents(&[target])?;
-    let rect = run.plan(&e, roi, |_, _| None)?.rect;
+    let rect = run.plan(&e, &e.known(), roi, |_, _| None)?.rect;
     let mut rects: HashMap<Uid, Rect> = HashMap::new();
     for (i, r) in e.order.iter().zip(&rect) {
         if let Some(r) = r {
@@ -603,17 +623,9 @@ impl<'r> Run<'r> {
         let (uid, t) = i.at;
         let field = LazyCell::new(|| node_field(uid));
         let req: &'r RenderRequest = self.req;
-        let places = vec![None; i.srcs.len()];
-        let plan = plan_cx(
-            &i,
-            &places,
-            &[],
-            None,
-            req.scale,
-            req.span,
-            &req.resources,
-            req.limits.as_ref(),
-        );
+        let places: Few<Option<usize>> = i.srcs.iter().map(|_| None).collect();
+        let inputs: Few<PlanIn> = known(&i, &places, &[]).collect();
+        let plan = plan_cx(t, &inputs, None, req);
         if i.op.extent(&plan).map_err(|e| under(e, &field))?.is_some() {
             return Ok(None);
         }
@@ -850,10 +862,11 @@ impl<'r> Run<'r> {
             op.validate().map_err(|e| under(e, &field))?;
             kind_of = KindOf::Resolved(Box::new(kind));
         }
-        let mut edges = Vec::with_capacity(node.inputs.len());
+        let mut edges = Few::with_capacity(node.inputs.len());
         for &(port, from) in &self.g.inputs[ni] {
-            for t2 in op.times(t, port, self.req.span) {
-                edges.push((port, (from, t2)));
+            match op.times(t, port, self.req.span) {
+                None => edges.push((port, (from, t))),
+                Some(times) => edges.extend(times.into_iter().map(|t2| (port, (from, t2)))),
             }
         }
         Ok(Drafted::Made(Draft {
@@ -879,32 +892,25 @@ impl<'r> Run<'r> {
         let node = &graph.nodes[ni];
         let uid = node.uid;
         let field = LazyCell::new(|| node_field(uid));
-        let mut srcs = Vec::with_capacity(edges.len());
+        let mut srcs = Few::with_capacity(edges.len());
         for (port, edge) in edges {
             let from = self.target(edge)?;
             let param = if self.g.base[self.insts[from].node].output().is_parameter() {
-                Some(self.param(from)?)
+                Some(Box::new(self.param(from)?))
             } else {
                 None
             };
             srcs.push(Src { port, from, param });
         }
-        let identity = op.identity(&PlanCx {
-            at: t,
-            scale: self.req.scale,
-            span: self.req.span,
-            inputs: srcs
-                .iter()
-                .map(|s| PlanIn {
-                    port: s.port,
-                    extent: None,
-                    value: s.param.as_ref().and_then(Done::host),
-                })
-                .collect(),
-            extent: None,
-            resources: &self.req.resources,
-            limits: self.req.limits.as_ref(),
-        });
+        let inputs: Few<PlanIn> = srcs
+            .iter()
+            .map(|s| PlanIn {
+                port: s.port,
+                extent: None,
+                value: s.param.as_ref().and_then(|d| d.host()),
+            })
+            .collect();
+        let identity = op.identity(&plan_cx(t, &inputs, None, self.req));
         let alias = match identity {
             Some(p) => {
                 let mut on = srcs.iter().filter(|s| s.port == p);
@@ -923,6 +929,7 @@ impl<'r> Run<'r> {
             }
             None => None,
         };
+        drop(inputs);
         let inst = Rc::new(Inst {
             at: (uid, t),
             node: ni,
@@ -1031,23 +1038,17 @@ impl<'r> Run<'r> {
         let order: Vec<Rc<Inst<'r>>> = ids.iter().map(|&id| self.insts[id].clone()).collect();
         let len = order.len();
         let req: &'r RenderRequest = self.req;
-        let (res, scale) = (&req.resources, req.scale);
+        let scale = req.scale;
         // Extents, forward.
         let mut ext: Vec<Option<Rect>> = vec![None; len];
         let mut brought: Vec<Option<Rect>> = vec![None; len];
+        let mut inputs: Few<PlanIn> = Few::new();
         for (n, i) in order.iter().enumerate() {
+            inputs.clear();
+            inputs.extend(known(i, &places[n], &ext));
             ext[n] =
-                i.op.extent(&plan_cx(
-                    i,
-                    &places[n],
-                    &ext,
-                    None,
-                    scale,
-                    req.span,
-                    res,
-                    req.limits.as_ref(),
-                ))
-                .map_err(|e| under(e, &node_field(i.at.0)))?;
+                i.op.extent(&plan_cx(i.at.1, &inputs, None, req))
+                    .map_err(|e| under(e, &node_field(i.at.0)))?;
             if i.op.brings() != Brings::Nothing
                 && let Some(own) = ext[n]
                 && own.scaled(scale) != own
@@ -1056,6 +1057,7 @@ impl<'r> Run<'r> {
                 ext[n] = Some(own.scaled(scale));
             }
         }
+        drop(inputs);
         Ok(Extents {
             wanted,
             order,
@@ -1073,6 +1075,7 @@ impl<'r> Run<'r> {
     fn plan(
         &self,
         of: &Extents<'r>,
+        known: &Rows<PlanIn<'_>>,
         roi: Option<Rect>,
         whole_of: impl Fn(usize, Rect) -> Option<NodeKey>,
     ) -> Result<Planned, PixlError> {
@@ -1085,7 +1088,7 @@ impl<'r> Run<'r> {
         } = of;
         let len = order.len();
         let req: &'r RenderRequest = self.req;
-        let (res, scale) = (&req.resources, req.scale);
+        let scale = req.scale;
 
         // Forward, where each picture can be anything but clear (`Op::ink`),
         // and whether a part of it is the whole's, cut, all the way down.
@@ -1114,21 +1117,7 @@ impl<'r> Run<'r> {
                     .flatten()
             };
             let ink = i.op.ink().filter(|_| stated(i.at.0));
-            let moved = |from| {
-                i.op.moved(
-                    from,
-                    &plan_cx(
-                        i,
-                        &places[n],
-                        ext,
-                        ext[n],
-                        scale,
-                        req.span,
-                        res,
-                        req.limits.as_ref(),
-                    ),
-                )
-            };
+            let moved = |from| i.op.moved(from, &plan_cx(i.at.1, &known[n], ext[n], req));
             let mark = ink.and_then(|ink| lies(ink, path, on, moved));
             marked.push(ext[n].map(|e| mark.map_or(e, |m| m.intersect(e))));
         }
@@ -1143,6 +1132,7 @@ impl<'r> Run<'r> {
                 rect[n] = Some(rect[n].map_or(r, |d| d.union(r)));
             }
         }
+        let mut reaches: Vec<Reach> = Vec::new();
         for n in (0..len).rev() {
             let i = &order[n];
             let mut own = ext[n].map(|e| rect[n].unwrap_or(e));
@@ -1154,21 +1144,15 @@ impl<'r> Run<'r> {
                 own = Some(all);
             }
             rect[n] = own;
-            let c = plan_cx(
-                i,
-                &places[n],
-                ext,
-                ext[n],
-                scale,
-                req.span,
-                res,
-                req.limits.as_ref(),
-            );
-            let asked: Vec<(usize, usize, Rect)> = wired(i, &places[n])
+            let c = plan_cx(i.at.1, &known[n], ext[n], req);
+            let asked: Few<(usize, usize, Rect)> = wired(i, &places[n])
                 .filter_map(|(s, m)| ext[m].map(|fe| (s.port, m, fe)))
                 .collect();
-            let ports: Vec<usize> = asked.iter().map(|a| a.0).collect();
-            let reaches = own.map(|o| i.op.reaches(o, &ports, &c));
+            reaches.clear();
+            if let Some(o) = own {
+                let ports: Few<usize> = asked.iter().map(|a| a.0).collect();
+                i.op.reaches(o, &ports, &c, &mut reaches);
+            }
             // What a composite lays shows only where `over` and the mask can
             // both mark.
             let lays = || asked.iter().filter(|a| a.0 != composite::UNDER);
@@ -1176,7 +1160,7 @@ impl<'r> Run<'r> {
                 .then(|| lays().filter_map(|a| marked[a.1]).reduce(Rect::intersect))
                 .flatten();
             for (k, &(port, m, fe)) in asked.iter().enumerate() {
-                let mut need = match reaches.as_ref().and_then(|r| r.get(k)) {
+                let mut need = match reaches.get(k) {
                     Some(Reach::Rect(r)) => r.intersect(fe),
                     Some(Reach::Whole) | None => fe,
                 };
@@ -1213,6 +1197,7 @@ impl<'r> Run<'r> {
             ext,
             brought,
         } = &e;
+        let known = e.known();
         let len = order.len();
         let req: &'r RenderRequest = self.req;
         let (res, scale) = (&req.resources, req.scale);
@@ -1414,7 +1399,7 @@ impl<'r> Run<'r> {
             }
         }
         // The composites each node's picture lies under.
-        let mut lies_under: Vec<Vec<usize>> = vec![Vec::new(); len];
+        let mut lies_under: Vec<Few<usize>> = vec![Few::new(); len];
         for (r, i) in order.iter().enumerate() {
             if stacks(r) {
                 for (_, m) in wired(i, &places[r]).filter(|(s, _)| s.port == 0) {
@@ -1424,7 +1409,7 @@ impl<'r> Run<'r> {
         }
         // Whether the cache's last render asked for node `n`. A render with
         // nothing layered or placed (a driver's) leaves what was remembered.
-        let now: HashSet<NodeKey> = stills
+        let now: Keys = stills
             .iter()
             .enumerate()
             .filter(|&(n, _)| stacks(n) || order[n].kind == "Place" || !lies_under[n].is_empty())
@@ -1432,7 +1417,7 @@ impl<'r> Run<'r> {
             .collect();
         let before = cache
             .filter(|_| !now.is_empty())
-            .map_or_else(HashSet::new, |c| c.asked(now));
+            .map_or_else(Keys::default, |c| c.asked(now));
         let asked_before = |n: usize| stills.get(n).is_some_and(|k| before.contains(k));
         // A device output stays whole on the device, and a picture made there
         // that the host reads would come back whole each time: both are made as
@@ -1475,7 +1460,7 @@ impl<'r> Run<'r> {
             mut rect,
             part,
             whole,
-        } = self.plan(&e, roi, whole_of)?;
+        } = self.plan(&e, &known, roi, whole_of)?;
         // A picture kept whole is not cut to its ink: its readers are given
         // parts of it.
         for (ink, key) in trim.iter_mut().zip(&whole) {
@@ -1552,10 +1537,14 @@ impl<'r> Run<'r> {
         let mut hides = vec![false; len];
         // Each node as it is made, and the places it reads: a composite that
         // hides its `under` is seen without it.
-        let mut seen: Vec<(Rc<Inst>, Cow<[Option<usize>]>)> = order
+        let mut seen: Vec<Seen> = order
             .iter()
             .enumerate()
-            .map(|(n, i)| (i.clone(), Cow::Borrowed(&places[n])))
+            .map(|(n, i)| Seen {
+                i: i.clone(),
+                of: Cow::Borrowed(&places[n]),
+                known: Cow::Borrowed(&known[n]),
+            })
             .collect();
         let mut stated: Vec<Option<Option<Stated>>> = vec![None; len];
         for n in (0..len).rev() {
@@ -1573,18 +1562,7 @@ impl<'r> Run<'r> {
                     port(composite::MASK),
                 )
             {
-                let cx_of = |m: usize| {
-                    plan_cx(
-                        &order[m],
-                        &places[m],
-                        ext,
-                        ext[m],
-                        scale,
-                        req.span,
-                        res,
-                        req.limits.as_ref(),
-                    )
-                };
+                let cx_of = |m: usize| plan_cx(order[m].at.1, &known[m], ext[m], req);
                 // `over` first: unless it is opaque over all that is asked,
                 // nothing under it is asked what it states.
                 for root in [over, under] {
@@ -1626,19 +1604,13 @@ impl<'r> Run<'r> {
                 over.srcs.retain(|s| s.port != composite::UNDER);
                 let left = i.srcs.iter().zip(&places[n]);
                 let left = left.filter(|(s, _)| s.port != composite::UNDER);
-                seen[n] = (Rc::new(over), Cow::Owned(left.map(|r| *r.1).collect()));
+                seen[n].of = Cow::Owned(left.map(|r| *r.1).collect());
+                let left = known[n].iter().filter(|k| k.port != composite::UNDER);
+                seen[n].known = Cow::Owned(left.copied().collect());
+                seen[n].i = Rc::new(over);
             }
-            let (i, of) = &seen[n];
-            let cx = plan_cx(
-                i,
-                of,
-                ext,
-                ext[n],
-                scale,
-                req.span,
-                res,
-                req.limits.as_ref(),
-            );
+            let Seen { i, of, known } = &seen[n];
+            let cx = plan_cx(i.at.1, known, ext[n], req);
             for (s, m) in wired(i, of) {
                 uses[m] += 1;
                 match i.op.reads_no_sample(s.port, &cx) {
@@ -1723,19 +1695,19 @@ impl<'r> Run<'r> {
         // coverage plane multiplies, in order (one path's alpha, and such
         // planes intersected).
         let port_of = |n: usize, p: usize| -> Option<usize> {
-            let (i, of) = &seen[n];
+            let Seen { i, of, .. } = &seen[n];
             wired(i, of).find(|(s, _)| s.port == p).map(|r| r.1)
         };
         let drawable = |n: usize| hits[n].is_none() && on_gpu(n) && !validation_on();
-        let mut paints: Vec<Vec<usize>> = vec![Vec::new(); len];
-        let mut outlines: Vec<Vec<usize>> = vec![Vec::new(); len];
+        let mut paints: Vec<Few<usize>> = vec![Few::new(); len];
+        let mut outlines: Vec<Few<usize>> = vec![Few::new(); len];
         for n in 0..len {
             if !drawable(n) {
                 continue;
             }
-            let kind = self.kind(&seen[n].0);
+            let kind = self.kind(&seen[n].i);
             if draws_path(kind) {
-                paints[n] = vec![n];
+                paints[n] = Few::from_iter([n]);
             } else if let NodeKind::Composite(c) = kind {
                 if let (true, Some(under), Some(over), None) = (
                     c.plain(),
@@ -1748,19 +1720,19 @@ impl<'r> Run<'r> {
                     && uses[under] == 1
                     && uses[over] == 1
                 {
-                    paints[n] = [&paints[under][..], &paints[over][..]].concat();
+                    paints[n] = both(&paints[under], &paints[over]);
                 }
             } else if let NodeKind::AlphaToPlane(_) = kind {
                 let Some(mut from) = port_of(n, 0) else {
                     continue;
                 };
                 // A layer alone over nothing has its own alpha.
-                if let NodeKind::Composite(c) = self.kind(&seen[from].0)
+                if let NodeKind::Composite(c) = self.kind(&seen[from].i)
                     && c.plain()
                     && drawable(from)
                     && port_of(from, composite::MASK).is_none()
                     && let Some(under) = port_of(from, composite::UNDER)
-                    && let NodeKind::Solid(nothing) = self.kind(&seen[under].0)
+                    && let NodeKind::Solid(nothing) = self.kind(&seen[under].i)
                     && nothing.alpha == 0.0
                     && let Some(over) = port_of(from, composite::OVER)
                 {
@@ -1768,13 +1740,13 @@ impl<'r> Run<'r> {
                 }
                 // A path's alpha is its coverage; a ramp's is its stops', and
                 // a gradient over the canvas has none.
-                if paints[from] == [from]
+                if paints[from].as_slice() == [from]
                     && matches!(
-                        self.kind(&seen[from].0),
+                        self.kind(&seen[from].i),
                         NodeKind::VectorFill(_) | NodeKind::VectorStroke(_)
                     )
                 {
-                    outlines[n] = vec![from];
+                    outlines[n] = Few::from_iter([from]);
                 }
             } else if let NodeKind::PlaneCombine(c) = kind
                 && c.mode == MaskMode::Intersect
@@ -1784,7 +1756,7 @@ impl<'r> Run<'r> {
                 && outlines[layer].len() == 1
                 && outlines[base].len() < RUN_LAYERS
             {
-                outlines[n] = [&outlines[base][..], &outlines[layer][..]].concat();
+                outlines[n] = both(&outlines[base], &outlines[layer]);
             }
         }
         // A composite that draws its `over`, and what its mask lets through,
@@ -1792,7 +1764,7 @@ impl<'r> Run<'r> {
         let absorbs: Vec<bool> = (0..len)
             .map(|n| {
                 drawable(n)
-                    && matches!(self.kind(&seen[n].0), NodeKind::Composite(_))
+                    && matches!(self.kind(&seen[n].i), NodeKind::Composite(_))
                     && port_of(n, composite::UNDER).is_some()
                     && port_of(n, composite::OVER)
                         .is_some_and(|o| uses[o] == 1 && !paints[o].is_empty())
@@ -1810,7 +1782,7 @@ impl<'r> Run<'r> {
             if uses[n] == 0 || hits[n].is_some() {
                 continue;
             }
-            let (i, of) = &seen[n];
+            let Seen { i, of, .. } = &seen[n];
             let raster = matches!(i.op.output(), ValueType::Image | ValueType::Plane);
             unmade[n] = !held[n] && raster && drawable(n);
             for (s, m) in wired(i, of) {
@@ -1840,7 +1812,7 @@ impl<'r> Run<'r> {
         let mut stamps: Vec<Option<Stamp>> = Vec::with_capacity(len);
         for (n, i) in order.iter().enumerate() {
             let lays = |r: usize| {
-                let (i, of) = &seen[r];
+                let Seen { i, of, .. } = &seen[r];
                 let port = |p: usize| i.srcs.iter().zip(of.iter()).find(|(s, _)| s.port == p);
                 stacks(r) && port(0).is_some() && port(1).is_some_and(|(_, m)| *m == Some(n))
             };
@@ -1851,16 +1823,7 @@ impl<'r> Run<'r> {
                 if let (NodeKind::Place(p), Some(_), Some(rect), true) =
                     (self.kind(i), read, rect[n], moved)
                 {
-                    let cx = plan_cx(
-                        i,
-                        &places[n],
-                        ext,
-                        ext[n],
-                        scale,
-                        req.span,
-                        res,
-                        req.limits.as_ref(),
-                    );
+                    let cx = plan_cx(i.at.1, &known[n], ext[n], req);
                     let map = p.map(&cx).map_err(|e| under(e, &node_field(i.at.0)))?;
                     (!map.is_identity() && inv3(&map.h).is_some()).then_some(Stamp {
                         map,
@@ -1919,13 +1882,13 @@ impl<'r> Run<'r> {
         // before any picture. None of it reads one, so the order stays
         // topological, and every outline is there to lay the pictures by.
         let mut plain: Vec<bool> = Vec::with_capacity(len);
-        for (i, of) in &seen {
+        for Seen { i, of, .. } in &seen {
             let raster = matches!(i.op.output(), ValueType::Image | ValueType::Plane);
             plain.push(!raster && wired(i, of).all(|(_, m)| plain[m]));
         }
         let mut early = vec![false; len];
         for n in (0..len).rev() {
-            let (i, of) = &seen[n];
+            let Seen { i, of, .. } = &seen[n];
             early[n] |= plain[n] && i.op.output() == ValueType::Geometry;
             if early[n] {
                 for (_, m) in wired(i, of) {
@@ -1943,7 +1906,7 @@ impl<'r> Run<'r> {
                 let paths: Vec<&Geometry> = (0..len)
                     .filter(|&m| hits[m].is_none() && (trim[m].is_some() || leaf[m]))
                     .filter_map(|m| {
-                        let (i, of) = &seen[m];
+                        let Seen { i, of, .. } = &seen[m];
                         let from = wired(i, of).next()?.1;
                         match vals[from].as_ref()?.host() {
                             Some(Value::Geometry(path)) => Some(&**path),
@@ -1961,7 +1924,7 @@ impl<'r> Run<'r> {
                 // Where every picture lies, forward, now its outlines are
                 // made: what `marked` is at plan time from the stated knots.
                 let mut lie: Vec<Option<Rect>> = Vec::with_capacity(len);
-                for (m, (i, of)) in seen.iter().enumerate() {
+                for (m, Seen { i, of, known }) in seen.iter().enumerate() {
                     if let Some((slot, ..)) = &hits[m] {
                         lie.push(slot.rect());
                         continue;
@@ -1990,21 +1953,7 @@ impl<'r> Run<'r> {
                                 .reduce(|a, b| Some(a?.union(b?)))
                                 .flatten()
                         };
-                        let moved = |from| {
-                            i.op.moved(
-                                from,
-                                &plan_cx(
-                                    i,
-                                    of,
-                                    ext,
-                                    ext[m],
-                                    scale,
-                                    req.span,
-                                    res,
-                                    req.limits.as_ref(),
-                                ),
-                            )
-                        };
+                        let moved = |from| i.op.moved(from, &plan_cx(i.at.1, known, ext[m], req));
                         let marked = lies(ink, path, on, moved);
                         rect[m] = Some(
                             marked.map_or(planned, |x| part_or_pixel(x.grow(round[m]), planned)),
@@ -2024,26 +1973,28 @@ impl<'r> Run<'r> {
                 // Every leaf's words, now its rectangle and its outline are
                 // known: filed where the cache does not hold them, side by
                 // side, and each one's header.
+                let drawn: Vec<(usize, Rect)> = (0..len)
+                    .filter(|&m| leaf[m] && uses[m] > 0)
+                    .filter_map(|m| Some((m, rect[m]?)))
+                    .collect();
+                let mut read_by = Rows::with_rows(drawn.len());
+                for &(m, _) in &drawn {
+                    let Seen { of, known, .. } = &seen[m];
+                    read_by
+                        .flat
+                        .extend(known.iter().zip(of.iter()).map(|(k, from)| {
+                            let value = from.and_then(|k| vals[k].as_ref()).and_then(Done::host);
+                            PlanIn {
+                                value: value.or(k.value),
+                                ..*k
+                            }
+                        }));
+                    read_by.end();
+                }
                 let (mut of_job, mut jobs) = (Vec::new(), Vec::new());
-                for m in (0..len).filter(|&m| leaf[m] && uses[m] > 0) {
-                    let Some(out) = rect[m] else {
-                        continue;
-                    };
-                    let (i, of) = &seen[m];
-                    let mut pcx = plan_cx(
-                        i,
-                        of,
-                        ext,
-                        ext[m],
-                        scale,
-                        req.span,
-                        res,
-                        req.limits.as_ref(),
-                    );
-                    for (pi, from) in pcx.inputs.iter_mut().zip(of.iter()) {
-                        let value = from.and_then(|k| vals[k].as_ref()).and_then(Done::host);
-                        pi.value = value.or(pi.value);
-                    }
+                for (k, &(m, out)) in drawn.iter().enumerate() {
+                    let Seen { i, .. } = &seen[m];
+                    let pcx = plan_cx(i.at.1, &read_by[k], ext[m], req);
                     reads(m, &|k| keys[k], &mut read);
                     let (s, full) = (&stood[m], Rational::raw(1, 1));
                     let path = key_on(s.device_id, i, s, &read, None, full, None);
@@ -2079,7 +2030,7 @@ impl<'r> Run<'r> {
                     words[m] = Some(made.map(|(ink, filed)| (key, ink, filed)));
                 }
             }
-            let (i, of) = &seen[n];
+            let Seen { i, of, known } = &seen[n];
             let (uid, t) = i.at;
             // Written only where something reads it.
             let field = LazyCell::new(|| node_field(uid));
@@ -2172,7 +2123,7 @@ impl<'r> Run<'r> {
                     let mut ins: Few<(usize, &Done)> = Few::with_capacity(i.srcs.len());
                     let mut spent: Few<bool> = Few::with_capacity(i.srcs.len());
                     for (s, m) in i.srcs.iter().zip(of.iter()) {
-                        let (d, last) = match (&s.param, *m) {
+                        let (d, last) = match (s.param.as_deref(), *m) {
                             (Some(d), _) => (d, false),
                             (None, Some(m)) => (
                                 vals[m].as_ref().ok_or_else(|| {
@@ -2218,16 +2169,7 @@ impl<'r> Run<'r> {
                     // The input this node draws itself, by place. A stamp's
                     // source is held there.
                     let drawn = wired(i, of).map(|r| r.1).find(|&m| stamps[m].is_some());
-                    let mut pcx = plan_cx(
-                        i,
-                        of,
-                        ext,
-                        ext[n],
-                        scale,
-                        req.span,
-                        res,
-                        req.limits.as_ref(),
-                    );
+                    let mut inputs: Few<PlanIn> = known.iter().copied().collect();
                     let first = wired(i, of).next().map(|(_, m)| keys[m]);
                     // A step of a pass is no value to keep, nor a stamp, nor
                     // what is not made.
@@ -2260,7 +2202,7 @@ impl<'r> Run<'r> {
                                     // A packer reads its non-raster inputs (a
                                     // geometry, a scalar) as the CPU's eval does.
                                     for (((_, d), to), pi) in
-                                        ins.iter().zip(&asked).zip(pcx.inputs.iter_mut())
+                                        ins.iter().zip(&asked).zip(inputs.iter_mut())
                                     {
                                         if to.is_none()
                                             && let Some(v) = d.host()
@@ -2329,9 +2271,9 @@ impl<'r> Run<'r> {
                                             ));
                                         };
                                         // A source brings its picture at its own size.
-                                        pcx.extent = brought[n].or(ext[n]);
+                                        let own = brought[n].or(ext[n]);
                                         let gcx = GpuCx {
-                                            plan: pcx,
+                                            plan: plan_cx(i.at.1, &inputs, own, req),
                                             field: &field,
                                             out: brought[n].unwrap_or(out),
                                             inputs: shapes,
@@ -2388,7 +2330,7 @@ impl<'r> Run<'r> {
                                                 Some(m) => stamps[m].take().map(Drawn::Stamp),
                                                 None if absorbs[n] => {
                                                     let words =
-                                                        |of: Option<usize>, by: &[Vec<usize>]| {
+                                                        |of: Option<usize>, by: &[Few<usize>]| {
                                                             of.map_or(&[][..], |k| &by[k])
                                                                 .iter()
                                                                 .map(|&p| inks[p].clone())
@@ -2478,7 +2420,7 @@ impl<'r> Run<'r> {
                         (NodeDevice::Cpu, x) => {
                             let mut items = Vec::with_capacity(ins.len());
                             for (((p, d), piece), pi) in
-                                ins.iter().zip(&cuts).zip(pcx.inputs.iter_mut())
+                                ins.iter().zip(&cuts).zip(inputs.iter_mut())
                             {
                                 let v = piece.as_ref().or_else(|| d.host()).ok_or_else(|| {
                                     PixlError::invariant(&field, "an input stayed on the device")
@@ -2487,7 +2429,7 @@ impl<'r> Run<'r> {
                                 items.push((*p, v));
                             }
                             // A source is evaluated at its own size.
-                            pcx.extent = brought[n].or(ext[n]);
+                            let own = brought[n].or(ext[n]);
                             let mut ecx = EvalCx {
                                 uid,
                                 field: (*field).clone(),
@@ -2495,13 +2437,13 @@ impl<'r> Run<'r> {
                                 threads: threads.clone(),
                                 cancel: self.cancel,
                                 limits: req.limits.as_ref(),
-                                plan: pcx,
+                                plan: plan_cx(t, &inputs, own, req),
                                 cache,
                                 under: first,
                                 checks: &self.checks,
                                 detail: None,
                             };
-                            let inputs = Inputs { items };
+                            let items = Inputs { items };
                             let mut v = match &full {
                                 Some((_, (Slot::Host(v) | Slot::Both(v, _), _, said))) => {
                                     detail = said.detail.clone();
@@ -2515,7 +2457,7 @@ impl<'r> Run<'r> {
                                 }
                                 None => {
                                     let v =
-                                        i.op.eval(&mut ecx, &inputs)
+                                        i.op.eval(&mut ecx, &items)
                                             .map_err(|e| under(e, &field))?;
                                     detail = ecx.detail.take().map(Cow::Owned);
                                     if let Some(k) = full_keys[n] {
@@ -2630,7 +2572,7 @@ impl<'r> Run<'r> {
                             }
                         }
                     }
-                    drop(ins);
+                    drop((ins, inputs));
                     for (_, m) in wired(i, of) {
                         uses[m] -= 1;
                         if uses[m] == 0 {
@@ -2781,6 +2723,11 @@ fn walk(
     }
 }
 
+/// `a`, then `b`.
+fn both(a: &[usize], b: &[usize]) -> Few<usize> {
+    a.iter().chain(b).copied().collect()
+}
+
 /// `made` is not the `output` its node states.
 fn wrong_type(field: &str, made: &Done, output: ValueType) -> PixlError {
     PixlError::invariant(
@@ -2792,35 +2739,35 @@ fn wrong_type(field: &str, made: &Done, output: ValueType) -> PixlError {
     )
 }
 
-/// The planning context of `i` with the extents known so far.
-#[expect(clippy::too_many_arguments)]
-fn plan_cx<'a>(
+/// What planning knows of each edge of `i`, with the extents known so far.
+fn known<'a>(
     i: &'a Inst,
     places: &[Option<usize>],
     ext: &[Option<Rect>],
-    own: Option<Rect>,
-    scale: crate::time::Rational,
-    span: super::RenderSpan,
-    res: &'a super::Resources,
-    limits: Option<&'a Limits>,
+) -> impl Iterator<Item = PlanIn<'a>> {
+    i.srcs.iter().zip(places).map(|(s, m)| PlanIn {
+        port: s.port,
+        extent: m.and_then(|m| ext[m]),
+        value: s.param.as_ref().and_then(|d| d.host()),
+    })
+}
+
+/// The planning context of an instance at `at` whose edges are `inputs` and whose
+/// own extent is `extent`.
+fn plan_cx<'a>(
+    at: Time,
+    inputs: &'a [PlanIn<'a>],
+    extent: Option<Rect>,
+    req: &'a RenderRequest,
 ) -> PlanCx<'a> {
     PlanCx {
-        at: i.at.1,
-        scale,
-        span,
-        inputs: i
-            .srcs
-            .iter()
-            .zip(places)
-            .map(|(s, m)| PlanIn {
-                port: s.port,
-                extent: m.and_then(|m| ext[m]),
-                value: s.param.as_ref().and_then(Done::host),
-            })
-            .collect(),
-        extent: own,
-        resources: res,
-        limits,
+        at,
+        scale: req.scale,
+        span: req.span,
+        inputs,
+        extent,
+        resources: &req.resources,
+        limits: req.limits.as_ref(),
     }
 }
 

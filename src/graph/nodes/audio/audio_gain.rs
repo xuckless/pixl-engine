@@ -69,16 +69,16 @@ impl Op for AudioGain {
 
     /// An `Instant` render asks no gain times; `eval` then refuses it by
     /// `span` (the one place that names the error).
-    fn times(&self, at: Time, port: usize, span: RenderSpan) -> Vec<Time> {
+    fn times(&self, at: Time, port: usize, span: RenderSpan) -> Option<Vec<Time>> {
         if port == GAIN {
-            match self.points(span) {
+            Some(match self.points(span) {
                 Ok(n) => (0..=n)
                     .map(|k| at + scaled(self.step, Rational { num: k, den: 1 }))
                     .collect(),
                 Err(_) => Vec::new(),
-            }
+            })
         } else {
-            vec![at]
+            None
         }
     }
 

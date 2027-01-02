@@ -144,12 +144,12 @@ impl Op for FrameBlend {
         Ok(())
     }
 
-    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Vec<Time> {
+    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Option<Vec<Time>> {
         // A wire asks one instant: the planner aliases only a single source.
         if self.decay == 0.0 {
-            return vec![at];
+            return None;
         }
-        (0..=self.frames)
+        let times = (0..=self.frames)
             .map(|k| {
                 at - scaled(
                     self.step,
@@ -159,7 +159,8 @@ impl Op for FrameBlend {
                     },
                 )
             })
-            .collect()
+            .collect();
+        Some(times)
     }
 
     fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
@@ -209,7 +210,9 @@ mod tests {
                 step: second,
                 decay,
             };
-            let asked = echo.times(second, 0, crate::graph::RenderSpan::Instant);
+            let asked = echo
+                .times(second, 0, crate::graph::RenderSpan::Instant)
+                .unwrap_or_else(|| vec![second]);
             assert_eq!(asked, [second], "{frames} frames, decay {decay}");
         }
     }

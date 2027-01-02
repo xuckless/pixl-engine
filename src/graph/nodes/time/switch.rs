@@ -61,11 +61,11 @@ impl Op for Switch {
         Ok(())
     }
 
-    fn times(&self, at: Time, port: usize, _span: crate::graph::RenderSpan) -> Vec<Time> {
+    fn times(&self, _at: Time, port: usize, _span: crate::graph::RenderSpan) -> Option<Vec<Time>> {
         if port == self.chosen() {
-            vec![at]
+            None
         } else {
-            Vec::new()
+            Some(Vec::new())
         }
     }
 

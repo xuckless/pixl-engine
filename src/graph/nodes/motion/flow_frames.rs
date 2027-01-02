@@ -87,13 +87,13 @@ impl Op for FlowFrames {
         Ok(())
     }
 
-    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Vec<Time> {
+    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Option<Vec<Time>> {
         let (earlier, later, between) = self.around(at);
-        if between > 0.0 {
+        Some(if between > 0.0 {
             vec![earlier, later]
         } else {
             vec![earlier]
-        }
+        })
     }
 
     fn time_varying(&self) -> bool {

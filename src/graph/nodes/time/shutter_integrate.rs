@@ -46,17 +46,18 @@ impl Op for ShutterIntegrate {
         Ok(())
     }
 
-    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Vec<Time> {
+    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Option<Vec<Time>> {
         let n = self.samples as usize;
         if n == 1 || self.span == 0.0 {
-            return vec![at];
+            return None;
         }
-        (0..n)
+        let times = (0..n)
             .map(|i| {
                 let off = (i as f64 / (n - 1) as f64 - 0.5) * self.span;
                 at + Time::from_seconds_f64(off)
             })
-            .collect()
+            .collect();
+        Some(times)
     }
 
     fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {

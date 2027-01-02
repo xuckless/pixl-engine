@@ -328,9 +328,9 @@ pub trait Op: Send + Sync {
     }
 
     /// Temporal reach: the times of input `port` needed for output time
-    /// `at` (each becomes its own instance of the input node).
-    fn times(&self, at: Time, _port: usize, _span: RenderSpan) -> Vec<Time> {
-        vec![at]
+    /// `at` (each becomes its own instance of the input node). `None`: `at` alone.
+    fn times(&self, _at: Time, _port: usize, _span: RenderSpan) -> Option<Vec<Time>> {
+        None
     }
 
     /// Whether the op reads the time itself (an expression, a frame
@@ -352,8 +352,8 @@ pub trait Op: Send + Sync {
 
     /// [`Op::reach`] of each of `ports`, in order; the plan asks this, so an
     /// op whose answer for one port costs the answer for all gives them once.
-    fn reaches(&self, out: Rect, ports: &[usize], cx: &PlanCx) -> Vec<Reach> {
-        ports.iter().map(|&p| self.reach(out, p, cx)).collect()
+    fn reaches(&self, out: Rect, ports: &[usize], cx: &PlanCx, into: &mut Vec<Reach>) {
+        into.extend(ports.iter().map(|&p| self.reach(out, p, cx)));
     }
 
     /// `Some(port)`: at these resolved parameters (and the parameter
@@ -443,7 +443,7 @@ pub struct PlanCx<'a> {
     pub span: RenderSpan,
     /// One entry per edge, in the node's input order (a variadic port's
     /// edges in order; a temporal op's several times in `times` order).
-    pub inputs: Vec<PlanIn<'a>>,
+    pub inputs: &'a [PlanIn<'a>],
     /// The node's own extent (set when reach and eval are asked).
     pub extent: Option<Rect>,
     /// The objects the caller supplies for nodes that name them by key.

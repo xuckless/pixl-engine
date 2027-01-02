@@ -621,11 +621,11 @@ impl Op for Fluid {
         validate_resampler(self.look.resampler, "look.resampler")
     }
 
-    fn times(&self, at: Time, port: usize, _span: RenderSpan) -> Vec<Time> {
+    fn times(&self, at: Time, port: usize, _span: RenderSpan) -> Option<Vec<Time>> {
         if port == TRANSFORM {
-            self.clock.times(at)
+            Some(self.clock.times(at))
         } else {
-            vec![at]
+            None
         }
     }
 

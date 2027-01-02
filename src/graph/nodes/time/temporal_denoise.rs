@@ -63,8 +63,8 @@ impl Op for TemporalDenoise {
         Ok(())
     }
 
-    fn times(&self, at: Time, port: usize, _span: crate::graph::RenderSpan) -> Vec<Time> {
-        vec![if port == PREVIOUS { at - self.step } else { at }]
+    fn times(&self, at: Time, port: usize, _span: crate::graph::RenderSpan) -> Option<Vec<Time>> {
+        (port == PREVIOUS).then(|| vec![at - self.step])
     }
 
     fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {

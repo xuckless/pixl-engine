@@ -55,8 +55,8 @@ impl Op for Stabilise {
         super::check_window(self.frames)?;
         super::check_flow("block", self.block, self.search)
     }
-    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Vec<Time> {
-        window_times(at, self.frames, self.step)
+    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Option<Vec<Time>> {
+        Some(window_times(at, self.frames, self.step))
     }
     fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
         let _ = cx;

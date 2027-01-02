@@ -5,10 +5,12 @@
 use std::any::Any;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::UNIX_EPOCH;
 
 use sha2::{Digest, Sha256};
+use smallvec::SmallVec;
 
 use super::{Rect, RenderSpan, Resources, Uid, Value};
 use crate::gpu::exec::{Resident, Slot};
@@ -24,6 +26,29 @@ use crate::time::{Rational, Time};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeKey(pub [u8; 32]);
 
+/// Hashes a [`NodeKey`] for a table by its own first bytes: a digest is as even as a
+/// hash made of it again.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Even(u64);
+
+impl Hasher for Even {
+    fn write(&mut self, bytes: &[u8]) {
+        for (k, b) in bytes.iter().take(8).enumerate() {
+            self.0 ^= u64::from(*b) << (8 * k);
+        }
+    }
+
+    /// The length said before the bytes, one for every key.
+    fn write_usize(&mut self, _: usize) {}
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type Keyed<V> = HashMap<NodeKey, V, BuildHasherDefault<Even>>;
+pub(crate) type Keys = HashSet<NodeKey, BuildHasherDefault<Even>>;
+
 impl NodeKey {
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn of(
@@ -38,53 +63,57 @@ impl NodeKey {
         device: u64,
         inked: Option<usize>,
     ) -> NodeKey {
-        let mut h = Sha256::new();
-        // One field: its length, then its parts end to end.
-        let mut put = |parts: &[&[u8]]| {
-            let len: usize = parts.iter().map(|p| p.len()).sum();
-            h.update((len as u64).to_le_bytes());
-            for p in parts {
-                h.update(p);
-            }
-        };
-        put(&[kind.as_bytes()]);
-        put(&[payload]);
-        put(&[outside]);
+        // Every length and what is there first, then the parts end to end: two
+        // keys' bytes are the same only where every part is. Most are under
+        // three of the digest's blocks.
+        let one = Rational::raw(1, 1);
+        let parts = [
+            (rect.is_some(), 1u8),
+            (scale != one, 2),
+            (matches!(span, RenderSpan::Interval { .. }), 4),
+            (at.is_some(), 8),
+            (inked.is_some(), 16),
+        ];
+        let mut b: SmallVec<[u8; 256]> = SmallVec::new();
+        for len in [kind.len(), payload.len(), outside.len(), inputs.len()] {
+            b.extend_from_slice(&(len as u64).to_le_bytes()[..6]);
+        }
+        b.push(parts.iter().filter(|p| p.0).map(|p| p.1).sum());
         // The device that made it: 0 the CPU, else the session's number
         // (a GPU's value is held to a tolerance, not the CPU's bits).
-        put(&[&device.to_le_bytes()]);
+        b.extend_from_slice(&device.to_le_bytes());
+        b.extend_from_slice(kind.as_bytes());
+        b.extend_from_slice(payload);
+        b.extend_from_slice(outside);
         for (port, k) in inputs {
-            put(&[&(*port as u64).to_le_bytes()]);
-            put(&[&k.0]);
+            b.extend_from_slice(&(*port as u32).to_le_bytes());
+            b.extend_from_slice(&k.0);
         }
-        match rect {
-            Some(r) => put(&[
-                &r.x.to_le_bytes(),
-                &r.y.to_le_bytes(),
-                &i64::from(r.width).to_le_bytes(),
-                &i64::from(r.height).to_le_bytes(),
-            ]),
-            None => put(&[b"no rect"]),
+        if let Some(r) = rect {
+            b.extend_from_slice(&r.x.to_le_bytes());
+            b.extend_from_slice(&r.y.to_le_bytes());
+            b.extend_from_slice(&r.width.to_le_bytes());
+            b.extend_from_slice(&r.height.to_le_bytes());
         }
-        put(&[&scale.num.to_le_bytes(), &scale.den.to_le_bytes()]);
-        match span {
-            RenderSpan::Instant => put(&[b"instant"]),
-            RenderSpan::Interval { duration } => {
-                let d = duration.to_rational();
-                put(&[&d.num.to_le_bytes(), &d.den.to_le_bytes()]);
-            }
-        }
-        match at.map(Time::to_rational) {
-            Some(t) => put(&[&t.num.to_le_bytes(), &t.den.to_le_bytes()]),
-            None => put(&[b"any time"]),
+        let duration = match span {
+            RenderSpan::Instant => None,
+            RenderSpan::Interval { duration } => Some(duration.to_rational()),
+        };
+        let of = [
+            Some(scale).filter(|s| *s != one),
+            duration,
+            at.map(Time::to_rational),
+        ];
+        for r in of.into_iter().flatten() {
+            b.extend_from_slice(&r.num.to_le_bytes());
+            b.extend_from_slice(&r.den.to_le_bytes());
         }
         // Made on its ink alone (`Op::ink`), and so many pixels round it:
         // smaller than `rect`.
-        match inked {
-            Some(round) => put(&[b"ink", &(round as u64).to_le_bytes()]),
-            None => put(&[b"whole"]),
+        if let Some(round) = inked {
+            b.extend_from_slice(&(round as u64).to_le_bytes());
         }
-        NodeKey(h.finalize().into())
+        NodeKey(Sha256::digest(&b).into())
     }
 
     /// The key a session's shelf of paths' words is kept under
@@ -123,7 +152,7 @@ pub struct RenderCache {
 }
 
 struct Inner {
-    map: HashMap<NodeKey, Entry>,
+    map: Keyed<Entry>,
     /// Every entry by its `used_at`, the least recently used first.
     ages: BTreeMap<u64, NodeKey>,
     pins: HashMap<Uid, (Value, NodeKey)>,
@@ -136,7 +165,7 @@ struct Inner {
     seen: HashMap<usize, (u64, Box<dyn Live>)>,
     /// The still keys of what the last layered render asked for
     /// ([`RenderCache::asked`]).
-    layered: HashSet<NodeKey>,
+    layered: Keys,
 }
 
 /// A `Weak` of any resource type.
@@ -230,14 +259,14 @@ impl RenderCache {
         Arc::new(RenderCache {
             budget: budget_bytes,
             inner: Mutex::new(Inner {
-                map: HashMap::new(),
+                map: Keyed::default(),
                 ages: BTreeMap::new(),
                 pins: HashMap::new(),
                 used: 0,
                 tick: 0,
                 serial: 0,
                 seen: HashMap::new(),
-                layered: HashSet::new(),
+                layered: Keys::default(),
             }),
         })
     }
@@ -344,7 +373,7 @@ impl RenderCache {
     /// layers, given for those the render before it did: a picture in both,
     /// under a layer that is not, is the one worth keeping whole, and a placed
     /// one in both stands still.
-    pub(crate) fn asked(&self, now: HashSet<NodeKey>) -> HashSet<NodeKey> {
+    pub(crate) fn asked(&self, now: Keys) -> Keys {
         std::mem::replace(&mut self.lock().layered, now)
     }
 

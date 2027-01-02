@@ -76,11 +76,11 @@ pub trait Op: Send + Sync {
     fn ports(&self) -> Vec<PortSpec>;                       // name, ValueType, Required|Optional|Variadic
     fn output(&self) -> ValueType;
     fn validate(&self) -> Result<(), PixlError> { Ok(()) }  // fields relative to the payload
-    fn times(&self, at: Time, port: usize, span: RenderSpan) -> Vec<Time> { vec![at] }
+    fn times(&self, at: Time, port: usize, span: RenderSpan) -> Option<Vec<Time>> { None } // `at` alone
     fn time_varying(&self) -> bool { false }                // reads `at` itself
     fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError>;
     fn reach(&self, out: Rect, port: usize, cx: &PlanCx) -> Reach;   // Rect(r) | Whole
-    fn reaches(&self, out: Rect, ports: &[usize], cx: &PlanCx) -> Vec<Reach> { /* reach of each */ }
+    fn reaches(&self, out: Rect, ports: &[usize], cx: &PlanCx, into: &mut Vec<Reach>) { /* reach of each */ }
     fn identity(&self, cx: &PlanCx) -> Option<usize> { None }
     fn exact(&self) -> bool { true }
     fn eval(&self, cx: &mut EvalCx, inputs: &Inputs) -> Result<Value, PixlError>;
@@ -91,7 +91,7 @@ pub trait Op: Send + Sync {
   resolved at the instance's time. An op's `InvalidRequest` names a payload
   field (`opacity`, `ops[2].exposure`); the executor prefixes
   `nodes[<uid>].`.
-- `PlanCx { at, scale, span, inputs: Vec<PlanIn { port, extent, value }>, extent, resources, limits }`
+- `PlanCx { at, scale, span, inputs: &[PlanIn { port, extent, value }], extent, resources, limits }`
   (one entry per edge, in edge order; helpers `input_extent`, `inputs_union`,
   `value`, `transform`). Parameter inputs carry their value at plan time,
   so extents, reach and identities may read them; `identity` is asked

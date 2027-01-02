@@ -66,13 +66,12 @@ impl Op for MaskTransport {
         }
         check_flow("flow_block", self.flow_block, self.search)
     }
-    fn times(&self, at: Time, port: usize, _span: crate::graph::RenderSpan) -> Vec<Time> {
-        let w = window_times(at, self.frames, self.step);
+    fn times(&self, at: Time, port: usize, _span: crate::graph::RenderSpan) -> Option<Vec<Time>> {
+        let mut times = window_times(at, self.frames, self.step);
         if port == 1 {
-            w.into_iter().take(1).collect()
-        } else {
-            w
+            times.truncate(1);
         }
+        Some(times)
     }
     fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
         Ok(cx.inputs_union())

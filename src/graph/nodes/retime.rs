@@ -61,8 +61,8 @@ impl Op for Retime {
         Ok(())
     }
 
-    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Vec<Time> {
-        vec![self.shown(at)]
+    fn times(&self, at: Time, _port: usize, _span: crate::graph::RenderSpan) -> Option<Vec<Time>> {
+        Some(vec![self.shown(at)])
     }
 
     fn extent(&self, cx: &PlanCx) -> Result<Option<Rect>, PixlError> {
