@@ -133,8 +133,8 @@ typedef struct PixlFrameSource {
 } PixlFrameSource;
 
 // The reply's object "frame_source": give it to a call as "frame_sources/<key>".
-// `spec` is JSON, {"width", "height", "layout", "colour", "duration"}, and holds
-// for every frame. When the reply is not ok, `release` has been called, except
+// `spec` is JSON, {"width", "height", "layout", "fields", "colour",
+// "duration"}, and holds for every frame. When the reply is not ok, `release` has been called, except
 // for a null source or one of the wrong size. Any thread may call it.
 PixlReply *pixl_frame_source(const PixlFrameSource *source,
                              const uint8_t *spec, size_t spec_len);

@@ -20,9 +20,10 @@ default: a decoder that does not know its matrix has to be asked, not guessed fo
 
 | What | Its values |
 |---|---|
-| `layout` | `Rgb`, `Grey` or `Yuv`, below |
+| `layout` | `Rgb`, `Planar`, `R210`, `Grey` or `Yuv`, below |
 | `planes` | each plane's `offset` and `stride` in bytes; padding is not read |
-| `colour` | the space: `Rec709` for SDR video, `Rec2020`, `Rec2100Pq`, `Srgb`, `DisplayP3`, an ICC profile, or `Hlg` with its display's peak |
+| `fields` | `Progressive`, or `Interlaced` with the `first` field in time (`Top`, `Bottom`) and the `deinterlace` |
+| `colour` | the space: `Rec709` for SDR video, `Rec2020`, `Rec2100Pq`, `Srgb`, `DisplayP3`, a camera's log, an ICC profile, or `Hlg` with its display's peak |
 
 There are two ways in:
 
@@ -76,6 +77,10 @@ on the CPU alone, and are refused there by the node's name until you list it in
 space given as an ICC profile. The same node gives a window its pixels:
 `FrameLayout::Rgb` in `Bgra`, 8 bits, sRGB.
 
+For an encoder that takes a camera's log, state the signal
+`Camera { curve }`: light above white is kept as far as the curve reaches. No
+file can say it, so only `EncodeFrame` takes it; tell the encoder yourself.
+
 The whole frame is rounded once, with the dither you state. PIXL never calls an
 encoder: you ask for a frame, then submit it.
 [`examples/port_encoder.rs`](../../examples/port_encoder.rs) does so frame by
@@ -115,11 +120,30 @@ usually `TopLeft`, JPEG is `Centre`. Read it from the stream.
 | `yuv444p`, and its 10-, 12- and 16-bit forms | `Planar`, `Yuv444` | `U8`, `Low { bits }` |
 | `yuva444p10le` (ProRes 4444) | `Planar`, `Yuv444`, `alpha: Straight` | `Low { bits: 10 }` |
 | Y416 | `Uyva`, `alpha: Straight` | `High { bits: 16 }` |
+| Y410 | `Y410` (alpha in two bits) | `Low { bits: 10 }` |
 
 RGB is `Rgb` with an `order` (`Rgb`, `Bgr`, `Rgba`, `Bgra`, `Argb`, `Abgr`), a
 sample (also `F16` and `F32`) and its alpha: `Straight`, `Premultiplied`, or
 `None`, which leaves a fourth byte unread and writes it opaque. Blackmagic RAW's
 `RGBAU16` is `Rgba` with `Low { bits: 16 }`, its `RGBF32` is `Rgb` with `F32`.
+
+Planar RGB is `Planar` with an `order` for its planes, `Rgb` or `Gbr`
+(FFmpeg's `gbrp`, `gbrp10le`, `gbrpf32le`), and any of those samples; alpha,
+where stated, is a fourth plane. `RGBU16Planar` is `Rgb` with
+`Low { bits: 16 }`. `r210` is `R210` with its range: a big-endian word a pixel,
+`EncodeFrame`'s rows at a 256-byte step.
+
+**Camera logs.** State the colour `Space { space: { Camera: curve } }`:
+`AppleLog` (Rec.2020), `SLog3SGamut3`, `SLog3SGamut3Cine`, `VLog` (V-Gamut),
+`LogC3 { exposure_index }` (`Ei160` to `Ei1600`, AWG3), `LogC4` (AWG4),
+`CanonLog3` (Cinema Gamut). The curve takes the frame's value after its range,
+so state the range the file states. The picture enters as scene light with
+headroom above SDR white: tone map it (`DisplayToneMap`, `ToneMap`) before an
+SDR output. The constants and their documents are in `src/color/camera_log.rs`.
+
+**Interlaced frames.** `Weave` takes the lines as they lie; `First` and `Second`
+keep that field's lines and make each of the others the mean of the two about
+it. For both pictures of a frame, render it once with each. 4:2:0 is refused.
 
 ## What does not work
 
@@ -128,14 +152,13 @@ sample (also `F16` and `F32`) and its alpha: `Straight`, `Premultiplied`, or
 | Undeveloped raw video: ProRes RAW, BRAW, R3D, ARRIRAW, CinemaDNG sequences as clips | PIXL's raw develop is for photos | Let the camera maker's SDK develop to RGB, then hand over the RGB |
 | `pixl-demosaic-v1` on video | It was trained on the raw files of **photo** cameras (Bayer and X-Trans), frame by frame, and nothing keeps it steady from one frame to the next | The SDK's own demosaic |
 | A hardware decoder's surface on the GPU: NV12 or P010 as an `IOSurface`, a D3D11 or D3D12 texture, a DMA-BUF, a CUDA pointer, an `AHardwareBuffer` | The GPU door takes RGBA floats in linear PixlRGB only | Map or read back the surface; the conversion runs on the CPU, on your threads |
-| Apple Log, S-Log, V-Log, LogC, Blackmagic Film and other camera curves by name | No published name for them in PIXL yet | An ICC profile, or have the SDK deliver Rec.709, PQ or linear |
-| Planar RGB: `gbrp`, `RGBU16Planar` | Not built | Ask for the interleaved form |
-| Bit-packed 4:4:4 and RGB: Y410, `r210`, `x2rgb10`; 4:1:1, 4:1:0, 4:4:0 | Not built | Y416, 16-bit RGB, 4:2:0 or 4:2:2 |
+| Blackmagic Film, S-Log2, Log-C above EI 1600, Canon Log and Log 2, Apple Log 2 and other camera curves by name | No published name for them in PIXL | An ICC profile, or have the SDK deliver Rec.709, PQ or linear |
+| `x2rgb10`; 4:1:1, 4:1:0, 4:4:0 | Not built | `r210`, 16-bit RGB, 4:2:0 or 4:2:2 |
 | Big-endian samples: `b64a`, `yuv420p10be` | Not built | The little-endian form, `l64r` for `b64a` |
 | Tiled and compressed layouts: `Lossless_*`, DRM modifiers, AFBC | Their bytes are the driver's own | Ask for a linear one |
 | Constant-luminance BT.2020, ICtCp (Dolby Vision profile 5), Y′CgCo | Not built | Have the decoder convert |
 | Dolby Vision's and HDR10+'s changing metadata | Not pixels; PIXL does not read or write it | Convert with the platform's own tools |
-| Interlaced fields | Not built | Deinterlace first |
+| Interlaced 4:2:0; field-separate buffers; motion-adaptive deinterlacing | Chroma rows lie per field, which PIXL does not place; nothing is chosen for you | 4:2:2 or 4:4:4, or deinterlace in the decoder |
 | Negative strides | An offset and a stride here are never negative | Point at the last row and flip with `Framing`, or copy |
 | Containers (MP4, MOV, MKV), timestamps, subtitles | PIXL has no demuxer or muxer | Your framework's |
 | Frame sources from Swift and Kotlin | Only Rust and C can be called back | Decode ahead and pass each frame under `files/` or `pixels/` |

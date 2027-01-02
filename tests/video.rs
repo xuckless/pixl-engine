@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use pixl_engine::frame::{FrameLayout, FrameSample, MemoryFrame, PlaneAt, RgbOrder};
+use pixl_engine::frame::{
+    FrameFields, FrameLayout, FrameSample, MemoryFrame, PlaneAt, RgbOrder,
+};
 use pixl_engine::graph::curve::{Curve, Interp, Key, ParamCurve};
 use pixl_engine::graph::lower::comp::graph_from_comp;
 use pixl_engine::graph::lower::timeline::{
@@ -1233,6 +1235,7 @@ impl Decoder {
                 offset: 0,
                 stride: 24,
             }],
+            fields: FrameFields::Progressive,
             colour: PixelColour::Space {
                 space: ColourSpaceRef::Srgb,
             },
