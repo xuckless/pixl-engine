@@ -11476,6 +11476,8 @@ fn svg_filters_hold_parity() {
         Err(PixlError::InvalidRequest { field, .. }) => assert!(field.contains("nodes"), "{field}"),
         Err(e) => panic!("refused, but not by field: {e}"),
         Ok(_) => panic!("feTile rendered on the device"),
+    }
+}
 
 /// A lit box and floor, a see-through ball and a textured one, on a black
 /// ground the render may fold: the graph's node 12, over `Solid` 11.
