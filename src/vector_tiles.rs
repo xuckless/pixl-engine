@@ -509,6 +509,7 @@ impl Tiles {
             filed,
             rows: kept,
             at,
+            ..
         } = scratch;
         met.clear();
         met.reserve(edges.len());

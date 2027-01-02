@@ -2355,8 +2355,10 @@ impl Entry {
             Entry::Log(_) => None,
         };
         // Into the working space the output curve is the identity.
-        Ok(t.filter(|t| matches!(t.rest.encode, Curve::Gamma { g, .. } if g == 1.0))
-            .map(|t| t.codes()))
+        Ok(
+            t.filter(|t| matches!(t.rest.encode, Curve::Gamma { g, .. } if g == 1.0))
+                .map(|t| t.codes()),
+        )
     }
 
     /// The float move into the working space: relative colorimetric with
@@ -2403,15 +2405,22 @@ fn profile_tables(
     let kept = kept.map(|(cache, icc)| {
         let shape = [channels, depth.bytes() as u8];
         let (one, span) = (Rational::raw(1, 1), RenderSpan::Instant);
-        let key = NodeKey::of("Colour.tables", icc, &shape, &[], None, one, span, None, 0, None);
+        let key = NodeKey::of(
+            "Colour.tables",
+            icc,
+            &shape,
+            &[],
+            None,
+            one,
+            span,
+            None,
+            0,
+            None,
+        );
         (cache, key)
     });
-    let found = kept.and_then(|(cache, key)| {
-        cache
-            .state(&key)?
-            .downcast::<Option<Arc<Tabulated>>>()
-            .ok()
-    });
+    let found =
+        kept.and_then(|(cache, key)| cache.state(&key)?.downcast::<Option<Arc<Tabulated>>>().ok());
     if let Some(t) = found {
         return Ok((*t).clone());
     }

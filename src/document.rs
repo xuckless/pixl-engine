@@ -2581,9 +2581,8 @@ fn chords([p0, c1, c2, p1]: [[f64; 2]; 4]) -> usize {
     if c1 == p0 && c2 == p1 {
         return 1;
     }
-    let half = |side: fn([f64; 2], [f64; 2]) -> f64| {
-        (side(p0, c1) + side(c1, c2) + side(c2, p1)) / 2.0
-    };
+    let half =
+        |side: fn([f64; 2], [f64; 2]) -> f64| (side(p0, c1) + side(c1, c2) + side(c2, p1)) / 2.0;
     // The square root of the squares is within a few units in the last place of
     // `dist`, and quicker: its count is `dist`'s but next to a whole number,
     // and there (or where it is no number) `dist` is asked.

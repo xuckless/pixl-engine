@@ -9889,7 +9889,11 @@ fn a_reduced_still_is_nearly_the_exact_one() {
             },
             cpu_nodes: vec![Uid(1)],
         };
-        let mut req = request_at(graph(vec![node(1, kind.clone(), &[])], 1), placement, Time::ZERO);
+        let mut req = request_at(
+            graph(vec![node(1, kind.clone(), &[])], 1),
+            placement,
+            Time::ZERO,
+        );
         req.scale = Rational { num, den };
         req.resources = res.clone();
         req.cache = Some(cache.clone());
@@ -9937,14 +9941,20 @@ fn a_still_s_profile_is_read_on_the_device() {
         };
         lcms2::Profile::new_rgb(&d65, &primaries, &[curve, curve, curve]).expect("a profile")
     };
-    let srgb =
-        lcms2::ToneCurve::new_parametric(4, &[2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045])
-            .expect("a curve");
+    let srgb = lcms2::ToneCurve::new_parametric(
+        4,
+        &[2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045],
+    )
+    .expect("a curve");
     let adobe = lcms2::ToneCurve::new(563.0 / 256.0);
     let spaces = [
         ("srgb", lcms2::Profile::new_srgb(), [3u8, 4]),
         ("p3", rgb(xy(0.265, 0.690), xy(0.680, 0.320), &srgb), [3, 4]),
-        ("adobe", rgb(xy(0.210, 0.710), xy(0.640, 0.330), &adobe), [3, 4]),
+        (
+            "adobe",
+            rgb(xy(0.210, 0.710), xy(0.640, 0.330), &adobe),
+            [3, 4],
+        ),
         (
             "grey",
             lcms2::Profile::new_gray(&d65, &lcms2::ToneCurve::new(2.2)).expect("a profile"),

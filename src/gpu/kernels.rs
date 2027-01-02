@@ -2579,7 +2579,14 @@ pub(crate) fn frame_source_read(
     Cap::new(cx.plan.limits, cx.field).check(u64::from(frame.width), u64::from(frame.height))?;
     let u = frame.unpacking();
     let (source, headroom) = frame.colour.entry();
-    let mut way = match way_in(&source, &Meta::default(), u.channels, !u.integers, "colour", None)? {
+    let mut way = match way_in(
+        &source,
+        &Meta::default(),
+        u.channels,
+        !u.integers,
+        "colour",
+        None,
+    )? {
         Ok(way) => way,
         Err(why) => return Ok(GpuKernel::none(why)),
     };
@@ -2978,8 +2985,7 @@ pub(crate) fn still(s: &Still, cx: &GpuCx) -> Result<GpuKernel, PixlError> {
             false => PixelAlpha::None,
         };
         let float = img.depth == Depth::F32;
-        let tabled = (img.depth == Depth::Eight)
-            .then(|| (cx.threads, cx.cache.map(|c| &**c)));
+        let tabled = (img.depth == Depth::Eight).then(|| (cx.threads, cx.cache.map(|c| &**c)));
         let embedded = SourceColour::Embedded;
         let way = match way_in(&embedded, &img.meta, u.channels, float, "key", tabled)? {
             Ok(way) => way,
