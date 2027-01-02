@@ -7,11 +7,11 @@ use super::kernels::{
     Basis, Buf, GpuCx, GpuKernel, GpuWork, Layout, Shape, Step, cut, cut_layout, cut_of, i32_of,
     painted, step, table,
 };
+use super::spatial::gaussian;
 use super::spec::{
     BLUR_IMAGE, FOCUS_STACK, FRACTAL_NOISE, GLITCH, GLOW, GREY, KEYER, LENS_FLARE, LIGHT_RAYS,
     MERGE_HDR, TEMPORAL_DENOISE,
 };
-use crate::color::detail::gaussian_reach;
 use crate::color::pixlrgb;
 use crate::error::PixlError;
 use crate::expr::{hash64, mix};
@@ -430,9 +430,7 @@ pub(crate) fn lens_flare(l: &LensFlare, cx: &GpuCx) -> Result<GpuKernel, PixlErr
 /// `detail::blurred` of `from` into `to` through `by`, three buffers of one
 /// shape.
 pub(super) fn blur(sigma: f32, [from, by, to]: [Buf; 3]) -> Result<[Step; 2], PixlError> {
-    let r = gaussian_reach(sigma) as i64;
-    let s2 = 2.0 * f64::from(sigma) * f64::from(sigma);
-    let total: f64 = (-r..=r).map(|j| (-((j * j) as f64) / s2).exp()).sum();
+    let weights = gaussian(sigma);
     let along = |axis: u32, from: Buf, to: Buf| {
         step(
             &BLUR_IMAGE,
@@ -441,9 +439,8 @@ pub(super) fn blur(sigma: f32, [from, by, to]: [Buf; 3]) -> Result<[Step; 2], Pi
             BLUR_IMAGE
                 .pack()
                 .u("axis", axis)
-                .i("radius", r as i32)
-                .f("two_sigma_squared", s2 as f32)
-                .f("total", total as f32),
+                .i("radius", (weights.len() / 2) as i32)
+                .array("weights", &weights),
         )
         .map(Step::Kernel)
     };

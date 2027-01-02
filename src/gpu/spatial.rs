@@ -70,7 +70,8 @@ fn blur(
     }
 }
 
-fn gaussian(sigma: f32) -> Vec<f32> {
+/// `detail::blurred`'s table of weights at `sigma`.
+pub(super) fn gaussian(sigma: f32) -> Vec<f32> {
     detail::gaussian_kernel_f64(sigma)
         .iter()
         .map(|v| *v as f32)

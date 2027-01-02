@@ -1809,12 +1809,9 @@ pub(crate) fn plane_blur(
     b: &crate::graph::nodes::document::plane_blur::PlaneBlur,
     cx: &GpuCx,
 ) -> Result<GpuKernel, PixlError> {
-    let sigma = f64::from(b.sigma);
-    let k_taps = ((3.0 * sigma).ceil() as i64).max(1);
-    let s2 = 2.0 * sigma * sigma;
-    let total: f64 = (-k_taps..=k_taps)
-        .map(|j| (-((j * j) as f64) / s2).exp())
-        .sum();
+    let weights = f32s(crate::graph::nodes::document::plane_blur::gaussian_kernel(
+        b.sigma,
+    ));
     let most = match cx.plane(0)?.1.layout.bounded_from(1) {
         0 => 1.0,
         _ => f32::MAX,
@@ -1826,12 +1823,11 @@ pub(crate) fn plane_blur(
     for entry in GAUSSIAN.template.entries() {
         let fields = GAUSSIAN
             .pack()
-            .i("radius", k_taps as i32)
-            .f("two_sigma_squared", s2 as f32)
-            .f("total", total as f32)
+            .i("radius", (weights.len() / 2) as i32)
             .f("most", most)
             .u("from_output", 0)
-            .u("last", 1);
+            .u("last", 1)
+            .array("weights", &weights);
         steps.push(Step::Kernel(KernelStep {
             spec: &GAUSSIAN,
             entry,

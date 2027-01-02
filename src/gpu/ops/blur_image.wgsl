@@ -1,5 +1,5 @@
 // `detail::blurred` along an axis: every channel of source 0 under the
-// Gaussian, mirrored at the picture's edges.
+// CPU's table of weights, mirrored at the picture's edges.
 
 fn body(i: u32, _x: i32, _y: i32) {
     let d = out_desc();
@@ -9,7 +9,7 @@ fn body(i: u32, _x: i32, _y: i32) {
     let ch = max(d.ch, 1u);
     var sum = vec3<f32>(0.0, 0.0, 0.0);
     for (var j = -blur_image_radius(); j <= blur_image_radius(); j++) {
-        let w = exp(-f32(j * j) / blur_image_two_sigma_squared());
+        let w = blur_image_weights(u32(j + blur_image_radius()));
         var at = u32(y) * d.w + u32(mirrored(x + j, i32(d.w)));
         if (down) {
             at = u32(mirrored(y + j, i32(d.h))) * d.w + u32(x);
@@ -19,6 +19,6 @@ fn body(i: u32, _x: i32, _y: i32) {
         }
     }
     for (var c = 0u; c < ch; c++) {
-        put(i, c, sum[c] / blur_image_total());
+        put(i, c, sum[c]);
     }
 }
