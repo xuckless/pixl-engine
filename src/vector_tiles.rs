@@ -233,6 +233,11 @@ pub(crate) struct Scratch {
     rows: Rows,
     /// Where each tile's next words go.
     at: Vec<u32>,
+    /// The arrays a path is gathered in, given back by `packed` for the next.
+    edges: Vec<Edge>,
+    along: Vec<Along>,
+    ops: Vec<PathOp>,
+    groups: Vec<Group>,
 }
 
 /// One run of rows' entries, and what it files them with.
@@ -751,10 +756,10 @@ impl Tiles {
     }
 
     /// The lists, then `groups`, then `segments`, as the kernel reads them.
-    fn packed(
+    fn packed<const N: usize>(
         self,
         groups: impl Iterator<Item = u32>,
-        segments: impl Iterator<Item = u32>,
+        segments: impl Iterator<Item = [u32; N]>,
         field: &str,
     ) -> Result<Packed, PixlError> {
         let words = |n: usize| {
@@ -765,7 +770,10 @@ impl Tiles {
         let groups_at = words(all.len())?;
         all.extend(groups);
         let segments_at = words(all.len())?;
-        all.extend(segments);
+        // A segment's words at once, into the room [`Tiles::of`] left.
+        for segment in segments {
+            all.extend_from_slice(&segment);
+        }
         words(all.len())?;
         let Grid {
             side, first, count, ..
@@ -846,8 +854,13 @@ impl Fill {
         // No segment further off enters a pixel's square.
         let reach = grid.pixel / 2.0;
         let points = flats.iter().map(|f| f.pts.len()).sum();
-        let mut edges = Vec::with_capacity(points);
-        let (mut ops, mut groups) = (Vec::new(), Vec::new());
+        let mut edges = std::mem::take(&mut scratch.edges);
+        let mut ops = std::mem::take(&mut scratch.ops);
+        let mut groups = std::mem::take(&mut scratch.groups);
+        edges.clear();
+        edges.reserve(points);
+        ops.clear();
+        groups.clear();
         for comp in components(flats) {
             let first = edges.len();
             let op = flats[comp.start].op;
@@ -881,6 +894,7 @@ impl Fill {
         let tail = groups.len() + 4 * edges.len();
         let work = (threads, cancel);
         let tiles = Tiles::of(grid, &edges, &groups, tail, work, field, scratch)?;
+        scratch.groups = groups;
         Ok(Fill {
             edges,
             ops,
@@ -931,14 +945,17 @@ impl Fill {
         flat.unwrap_or_else(|| self.coverage(p))
     }
 
-    /// The upload: a group is its op, a segment its two points.
-    pub(crate) fn packed(self, field: &str) -> Result<Packed, PixlError> {
-        let segments = self
-            .edges
-            .iter()
-            .flat_map(|e| e.pts.into_iter().flat_map(point_words));
-        self.tiles
-            .packed(self.ops.iter().map(|&op| op_code(op)), segments, field)
+    /// The upload: a group is its op, a segment its two points. The arrays
+    /// go back to `scratch`.
+    pub(crate) fn packed(self, field: &str, scratch: &mut Scratch) -> Result<Packed, PixlError> {
+        let segments = self.edges.iter().map(|e| {
+            let [[ax, ay], [bx, by]] = e.pts.map(point_words);
+            [ax, ay, bx, by]
+        });
+        let groups = self.ops.iter().map(|&op| op_code(op));
+        let packed = self.tiles.packed(groups, segments, field);
+        (scratch.edges, scratch.ops) = (self.edges, self.ops);
+        packed
     }
 }
 
@@ -1025,8 +1042,14 @@ impl<'a> Stroke<'a> {
             StrokeAlign::Inside | StrokeAlign::Outside => widest,
         };
         let points = runs.iter().map(|r| r.pts.len()).sum();
-        let (mut edges, mut along) = (Vec::with_capacity(points), Vec::with_capacity(points));
-        let mut groups = Vec::with_capacity(runs.len());
+        let mut edges = std::mem::take(&mut scratch.edges);
+        let mut along = std::mem::take(&mut scratch.along);
+        let mut groups = std::mem::take(&mut scratch.groups);
+        edges.clear();
+        edges.reserve(points);
+        along.clear();
+        along.reserve(points);
+        groups.clear();
         for run in &runs {
             let first_edge = edges.len();
             let n = run.pts.len();
@@ -1101,6 +1124,7 @@ impl<'a> Stroke<'a> {
         let tail = 5 * runs.len() + 9 * edges.len();
         let work = (threads, cancel);
         let tiles = Tiles::of(grid, &edges, &groups, tail, work, field, scratch)?;
+        scratch.groups = groups;
         Ok(Stroke {
             edges,
             along,
@@ -1217,8 +1241,9 @@ impl<'a> Stroke<'a> {
     /// The upload: a group is its run (closed, the two caps, where it begins
     /// along its subpath and that subpath's length), a segment its two
     /// points, its arc, its flags (1 first, 2 last, 4 dot, 8 joined), the
-    /// segment it joins and the way from one point to the other.
-    pub(crate) fn packed(self, field: &str) -> Result<Packed, PixlError> {
+    /// segment it joins and the way from one point to the other. The arrays
+    /// go back to `scratch`.
+    pub(crate) fn packed(self, field: &str, scratch: &mut Scratch) -> Result<Packed, PixlError> {
         let cap = |c| match c {
             LineCap::Butt => 0.0f32,
             LineCap::Round => 1.0,
@@ -1234,19 +1259,20 @@ impl<'a> Stroke<'a> {
             ]
             .map(f32::to_bits)
         });
-        let segments = self.edges.iter().zip(&self.along).flat_map(|(e, a)| {
+        let segments = self.edges.iter().zip(&self.along).map(|(e, a)| {
             let flags = u32::from(a.first)
                 | u32::from(a.last) << 1
                 | u32::from(a.dot) << 2
                 | u32::from(a.prev.is_some()) << 3;
             let [from, to] = e.pts;
-            e.pts
-                .into_iter()
-                .flat_map(point_words)
-                .chain([(a.arc as f32).to_bits(), flags, a.prev.unwrap_or(0)])
-                .chain(point_words([to[0] - from[0], to[1] - from[1]]))
+            let [[ax, ay], [bx, by]] = e.pts.map(point_words);
+            let [dx, dy] = point_words([to[0] - from[0], to[1] - from[1]]);
+            let arc = (a.arc as f32).to_bits();
+            [ax, ay, bx, by, arc, flags, a.prev.unwrap_or(0), dx, dy]
         });
-        self.tiles.packed(runs, segments, field)
+        let packed = self.tiles.packed(runs, segments, field);
+        (scratch.edges, scratch.along) = (self.edges, self.along);
+        packed
     }
 }
 
@@ -1571,6 +1597,58 @@ mod tests {
         }
         for threads in [2, 7, 28] {
             assert_eq!(lists(threads).tiles.words, one.tiles.words, "{threads}");
+        }
+    }
+
+    /// The words of `flats` filled, then stroked in dashes, filed in `scratch`.
+    fn filed(flats: &[Flat], scratch: &mut Scratch) -> [([u32; TILE_WORDS], Vec<u32>); 2] {
+        let view = (Rect::new(0, 0, 96, 80), [1.0, 1.0]);
+        let one = Threads::Scoped(1);
+        let s = VectorStroke {
+            width: 5.0,
+            paint: VectorPaint::Solid([1.0; 3]),
+            opacity: 1.0,
+            align: StrokeAlign::Centre,
+            cap: LineCap::Square,
+            join: LineJoin::Round,
+            miter_limit: 4.0,
+            dashes: vec![6.0, 2.0],
+            dash_offset: 0.0,
+            width_profile: None,
+        };
+        let rule = FillRule::NonZero;
+        let fill = Fill::new(
+            flats,
+            rule,
+            false,
+            view,
+            &one,
+            Cancel::NONE,
+            "fill",
+            scratch,
+        )
+        .expect("lists")
+        .packed("fill", scratch)
+        .expect("words");
+        let stroke = Stroke::new(flats, &s, view, &one, Cancel::NONE, "stroke", scratch)
+            .expect("lists")
+            .packed("stroke", scratch)
+            .expect("words");
+        [(fill.tiles, fill.words), (stroke.tiles, stroke.words)]
+    }
+
+    /// One worker files many paths in the same arrays.
+    #[test]
+    fn a_batch_gives_each_path_the_words_it_had_alone() {
+        let mut kept = Scratch::default();
+        for (name, subpaths) in nasty() {
+            // Dashes along 100 000 px of path are too many to file here.
+            if name == "off the canvas" {
+                continue;
+            }
+            let flats = flats(subpaths);
+            let alone = filed(&flats, &mut Scratch::default());
+            assert!(filed(&flats, &mut kept) == alone, "{name}");
         }
     }
 
@@ -1907,11 +1985,11 @@ mod tests {
                 scratch,
             )
             .expect("lists")
-            .packed("fill")
+            .packed("fill", scratch)
             .expect("words");
             let stroke = Stroke::new(&flats, &s, view, &one, Cancel::NONE, "stroke", scratch)
                 .expect("lists")
-                .packed("stroke")
+                .packed("stroke", scratch)
                 .expect("words");
             [(fill.tiles, fill.words), (stroke.tiles, stroke.words)]
         };

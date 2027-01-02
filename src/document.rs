@@ -877,7 +877,7 @@ impl Subpath {
 
 /// A Bézier knot: an anchor and the two handles of the segments leaving and
 /// arriving at it. A knot whose handles equal its anchor is a corner.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Knot {
@@ -887,6 +887,28 @@ pub struct Knot {
     pub in_ctrl: [f32; 2],
     /// The handle of the segment leaving, in layer pixels.
     pub out_ctrl: [f32; 2],
+}
+
+/// Its three points by field; to a name ([`crate::graph::named`]), their bits
+/// in one run, as a path is mostly knots.
+impl serde::Serialize for Knot {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        // Taken apart, so that a field added here is named too.
+        let Knot {
+            anchor,
+            in_ctrl,
+            out_ctrl,
+        } = self;
+        if crate::graph::named::naming() {
+            return to.serialize_bytes(bytemuck::cast_slice(&[*anchor, *in_ctrl, *out_ctrl]));
+        }
+        let mut knot = to.serialize_struct("Knot", 3)?;
+        knot.serialize_field("anchor", anchor)?;
+        knot.serialize_field("in_ctrl", in_ctrl)?;
+        knot.serialize_field("out_ctrl", out_ctrl)?;
+        knot.end()
+    }
 }
 
 /// How a subpath combines with the subpaths before it (Photoshop's path
@@ -2559,8 +2581,19 @@ fn chords([p0, c1, c2, p1]: [[f64; 2]; 4]) -> usize {
     if c1 == p0 && c2 == p1 {
         return 1;
     }
-    let poly = dist(p0, c1) + dist(c1, c2) + dist(c2, p1);
-    ((poly / 2.0).ceil() as i64).clamp(1, 64) as usize
+    let half = |side: fn([f64; 2], [f64; 2]) -> f64| {
+        (side(p0, c1) + side(c1, c2) + side(c2, p1)) / 2.0
+    };
+    // The square root of the squares is within a few units in the last place of
+    // `dist`, and quicker: its count is `dist`'s but next to a whole number,
+    // and there (or where it is no number) `dist` is asked.
+    let near = half(|a, b| {
+        let [x, y] = [a[0] - b[0], a[1] - b[1]];
+        (x * x + y * y).sqrt()
+    });
+    let clear = (near - near.round()).abs() > near * 1e-12;
+    let half = if clear { near } else { half(dist) };
+    (half.ceil() as i64).clamp(1, 64) as usize
 }
 
 /// The most points [`flatten`] makes of a subpath.
@@ -2670,15 +2703,15 @@ pub(crate) fn loop_winding(p: [f64; 2], pts: &[[f64; 2]]) -> i32 {
 
 /// The path's components: ranges of subpath indices split at every subpath
 /// that is not `Join` (the first always starts a component).
-pub(crate) fn components(flats: &[Flat]) -> Vec<std::ops::Range<usize>> {
-    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
-    for (i, f) in flats.iter().enumerate() {
-        match out.last_mut() {
-            Some(r) if i > 0 && f.op == PathOp::Join => r.end = i + 1,
-            _ => out.push(i..i + 1),
-        }
-    }
-    out
+pub(crate) fn components(flats: &[Flat]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut end = 0;
+    flats
+        .chunk_by(|_, f| f.op == PathOp::Join)
+        .map(move |part| {
+            let from = end;
+            end += part.len();
+            from..end
+        })
 }
 
 /// The units a winding averaged over a pixel is summed in: this many to one.
@@ -2805,7 +2838,6 @@ pub(crate) type Loops = (PathOp, Vec<[[f64; 2]; 2]>);
 /// it out changes no value.
 pub(crate) fn loops_near(flats: &[Flat], y: f64) -> Vec<Loops> {
     components(flats)
-        .into_iter()
         .filter_map(|comp| {
             let op = flats[comp.start].op;
             let drawn = || flats[comp.clone()].iter().filter(|f| f.pts.len() >= 2);
@@ -3031,23 +3063,24 @@ pub(crate) fn stroke_runs<'a>(
         let arc = flats.iter().map(|f| arc_len(&f.pts, f.closed)).sum();
         check_dash_steps(arc, &pattern)?;
     }
-    Ok(flats
-        .iter()
-        .filter(|f| !f.pts.is_empty() && seen(f))
-        .flat_map(|f| -> Vec<StrokeRun<'a>> {
-            if !pattern.is_empty() {
-                return dash_runs(&f.pts, f.closed, &pattern, in_widths(s.dash_offset), s.cap);
-            }
-            let closed = f.closed && f.pts.len() >= 2;
-            vec![StrokeRun {
-                pts: Cow::Borrowed(&f.pts),
-                closed,
-                caps: [s.cap; 2],
-                from: 0.0,
-                total: arc_len(&f.pts, closed),
-            }]
-        })
-        .collect())
+    // A run a subpath with no dashes: one block for them all.
+    let mut runs = Vec::with_capacity(flats.len());
+    for f in flats.iter().filter(|f| !f.pts.is_empty() && seen(f)) {
+        if !pattern.is_empty() {
+            let offset = in_widths(s.dash_offset);
+            runs.extend(dash_runs(&f.pts, f.closed, &pattern, offset, s.cap));
+            continue;
+        }
+        let closed = f.closed && f.pts.len() >= 2;
+        runs.push(StrokeRun {
+            pts: Cow::Borrowed(&f.pts),
+            closed,
+            caps: [s.cap; 2],
+            from: 0.0,
+            total: arc_len(&f.pts, closed),
+        });
+    }
+    Ok(runs)
 }
 
 /// The dashes along a flattened subpath, `cap` on the path's own ends.
@@ -3741,6 +3774,47 @@ fn carve_horizontal_seam(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cubic is cut into a chord for every two pixels of its control polygon,
+    /// rounded up: sides of 5, so on a whole number and beside one.
+    #[test]
+    fn a_curves_chords_are_half_its_polygon() {
+        let (a, b, c) = ([0.0, 0.0], [3.0, 4.0], [6.0, 8.0]);
+        assert_eq!(chords([a, b, c, [6.0, 8.0]]), 5);
+        assert_eq!(chords([a, b, c, [9.0, 12.0]]), 8);
+    }
+
+    /// A name takes every coordinate of a knot by its bits; text keeps the
+    /// fields.
+    #[test]
+    fn a_knots_name_tells_every_coordinate() {
+        let named = |knot: &Knot| {
+            let kept = crate::graph::Kept::from(*knot);
+            kept.name().expect("named")
+        };
+        let knot = Knot {
+            anchor: [1.0, 2.0],
+            in_ctrl: [3.0, 4.0],
+            out_ctrl: [5.0, 0.0],
+        };
+        for i in 0..6 {
+            let mut points = [knot.anchor, knot.in_ctrl, knot.out_ctrl];
+            let value = &mut points[i / 2][i % 2];
+            // The last is `-0.0`, which is not `0.0`.
+            *value = -*value;
+            let [anchor, in_ctrl, out_ctrl] = points;
+            let other = Knot {
+                anchor,
+                in_ctrl,
+                out_ctrl,
+            };
+            assert_ne!(named(&other), named(&knot), "coordinate {i}");
+        }
+        assert_eq!(
+            serde_json::to_string(&knot).expect("text"),
+            r#"{"anchor":[1.0,2.0],"in_ctrl":[3.0,4.0],"out_ctrl":[5.0,0.0]}"#
+        );
+    }
 
     /// The field of a square with a square hole, against the boxes' own
     /// signed distances, from lists built for each height.

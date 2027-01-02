@@ -33,6 +33,10 @@
 * **Drawings are quicker on the CPU.** A chain of composites of fills, strokes
   and text is one evaluation: each path is laid where it lies, with no picture of
   its own and no copy of the canvas a layer. The same bits.
+* **Less host work before the card draws paths.** A worker files path after
+  path in the same arrays and writes each segment's words at once, and a path
+  is flattened and named for the cache with less arithmetic and hashing. The
+  same words.
 * **A scrolled view draws only what is new.** With a cache, a picture left on the
   GPU starts from the last view of it and renders only the strips a scroll shows,
   the same bits as the whole view.
