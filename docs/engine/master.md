@@ -239,6 +239,33 @@ step used.
   `--master-peak <nits>`; the report
   prints a `master:` line, the display tone map's and each note.
 
+### A master on any graph (`src/graph/lower/master.rs`)
+
+The way out above is nodes, and `graph_with_master(graph, output, namespace,
+&GraphMaster)` puts them after any graph's image output: a timeline, a comp
+(`CompOptions::master`, `graph_from_timeline_with`'s `master`), a scene. No
+master stated is the graph as it was, bit for bit.
+- **`GraphMaster { look, peak_nits, reach, out }`**, every field stated. The
+  nodes are `convert`'s: the look, `HeadroomCeiling` where `out` has a
+  ceiling, `DisplayToneMap` where it goes to white, `GamutCompression`.
+- **`out`**: `Sdr` (to white, into Display P3), `Pq { ceiling }` (held, into
+  Rec.2020), `Linear { ceiling }` (held, no gamut step), `LinearP3 { ceiling:
+  Option }` (into Display P3; held, or rolled to white with none). The picture
+  stays linear PixlRGB: the caller's sink converts and encodes it. There is no
+  gain map pair: that is `convert`'s, for a still.
+- **One curve a clip.** `peak_nits` and `reach` are stated, never measured a
+  frame at a time, so frames of different content roll off alike, and a region
+  is the full render cut.
+- **The measuring pass**, `measure_light(LightPass { graph, output, look,
+  times, scale, .. })`, renders the stated times one at a time and answers a
+  `LightLevel` as CTA-861.3 defines it: **MaxCLL** the largest of R, G, B over
+  every pixel of every frame, **MaxFALL** the largest frame mean of each
+  pixel's largest channel, in cd/m² (1.0 = 203) and Rec.2020's primaries. A
+  pixel counts as it shows over black (times its alpha). The look runs first;
+  no ceiling, tone map or gamut step does. The caller states the figure back
+  as `peak_nits`; a scale below 1/1 measures a proxy. It is not `convert`'s
+  measured peak, which is the 99.9th percentile of luminance.
+
 ---
 
 ### The look (`src/raw/look.rs`, `data/look/`)

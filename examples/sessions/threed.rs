@@ -292,6 +292,7 @@ fn posed(size: [u32; 2], ordering: LayerOrdering) -> Res<Graph> {
             position: [0.0; 3],
         }),
         audio: None,
+        master: None,
     };
     let graph = out_of(
         graph_from_comp_with(&comp, &CompLibrary::default(), Uid(0), &options)?,

@@ -44,6 +44,7 @@
 use std::collections::HashMap;
 
 use super::document::layer_content_to_nodes;
+use super::master::{GraphMaster, graph_with_master};
 use super::{LowerBuilder, curve_from_track, leaf};
 use crate::color::grade::Blend;
 use crate::color::mask::MaskMode;
@@ -94,6 +95,10 @@ pub struct CompOptions {
     pub camera: Option<Camera>,
     /// A key of `Resources::audio_sources` for the `audio` expression variable; `None` for none.
     pub audio: Option<String>,
+    /// The master the comp's picture goes through
+    /// ([`super::master::graph_with_master`]); `None` for none. A nested
+    /// comp is not mastered on its own.
+    pub master: Option<GraphMaster>,
 }
 
 /// The most layers one lowering makes, a nested comp's counted at every
@@ -118,6 +123,7 @@ pub fn graph_from_comp(
         &CompOptions {
             camera: None,
             audio: None,
+            master: None,
         },
     )
 }
@@ -138,13 +144,17 @@ pub fn graph_from_comp_with(
             ),
         ));
     }
-    lower(
+    let graph = lower(
         comp,
         library,
         namespace,
         options,
         &mut vec![comp.name.clone()],
-    )
+    )?;
+    match &options.master {
+        Some(master) => graph_with_master(graph, "image", namespace, master),
+        None => Ok(graph),
+    }
 }
 
 const DISPLAY: ColourState = ColourState {

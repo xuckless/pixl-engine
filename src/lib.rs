@@ -170,6 +170,7 @@ pub use lens::{LensReport, lens_frame};
 pub use lottie::{LottieExportReport, LottieExportRequest, export_lottie};
 pub use par::{Pool, Threads};
 pub use raw::dcp::{DcpProfile, read_camera_profile};
+pub use request::LightLevel;
 pub use request::{ConvertRequest, SourceInfo, TranscodeReport};
 pub use suggest::suggest_encode;
 pub use svg_import::import_svg;

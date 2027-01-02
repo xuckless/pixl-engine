@@ -136,6 +136,7 @@ fn rendered(
     let options = CompOptions {
         camera,
         audio: None,
+        master: None,
     };
     let report = render(RenderRequest {
         graph: graph_from_comp_with(comp, library, Uid(0), &options)?,
