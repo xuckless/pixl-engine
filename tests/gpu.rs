@@ -10838,7 +10838,12 @@ fn a_view_shows_what_a_whole_render_shows() {
             height: PH,
             boxes: (0..4)
                 .map(|k| BoxShape {
-                    rect: [4.5 + 22.0 * f64::from(k), 3.25 + 11.0 * f64::from(k), 14.0, 9.0],
+                    rect: [
+                        4.5 + 22.0 * f64::from(k),
+                        3.25 + 11.0 * f64::from(k),
+                        14.0,
+                        9.0,
+                    ],
                     radii: [3.0; 4],
                     fill: Some([if k == 0 { red } else { 0.2 }, 0.1, 0.3, 0.8]),
                     border: None,

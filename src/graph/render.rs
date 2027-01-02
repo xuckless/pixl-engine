@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::plan::{Run, Viewing};
-use super::{AudioValue, Graph, Host, NodeKind, Op, PluginOp, Rect, RenderCache, Uid, Value, ValueType};
+use super::{
+    AudioValue, Graph, Host, NodeKind, Op, PluginOp, Rect, RenderCache, Uid, Value, ValueType,
+};
 use crate::cancel::CancelToken;
 use crate::design::on_graph::instance_nodes;
 use crate::error::PixlError;

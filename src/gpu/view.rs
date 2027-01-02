@@ -84,11 +84,7 @@ impl GpuView {
     /// Refused by `roi`, `outputs` (one, a picture), `placement` (the view's
     /// session), `placement.device_outputs` (naming it) and `to` (the view's
     /// spec and session), and as `render` refuses.
-    pub fn show(
-        &mut self,
-        request: &RenderRequest,
-        to: &GpuTexture,
-    ) -> Result<Shown, PixlError> {
+    pub fn show(&mut self, request: &RenderRequest, to: &GpuTexture) -> Result<Shown, PixlError> {
         if !Arc::ptr_eq(to.session(), &self.session) || to.spec() != self.spec {
             return Err(PixlError::invalid(
                 "to",
@@ -113,7 +109,10 @@ impl GpuView {
             .target()
             .filter(|t| Arc::ptr_eq(&t.session, &self.session))
         else {
-            return Err(PixlError::invalid("placement", "is not on the view's session"));
+            return Err(PixlError::invalid(
+                "placement",
+                "is not on the view's session",
+            ));
         };
         if !target.device_outputs.contains(output) {
             return Err(PixlError::invalid(
