@@ -285,8 +285,42 @@ fn over(below: &mut [f32; 4], colour: [f32; 4], s: f32) {
     below[3] = a;
 }
 
+impl BoxShape {
+    /// The edges of its shadow before the blur, where it casts one.
+    fn cast(&self) -> Option<[f64; 4]> {
+        let Shadow { offset, spread, .. } = self.shadow?;
+        let [x, y, w, h] = self.rect;
+        let cast = [
+            x + offset[0] - spread,
+            y + offset[1] - spread,
+            x + w + offset[0] + spread,
+            y + h + offset[1] + spread,
+        ];
+        (cast[2] > cast[0] && cast[3] > cast[1]).then_some(cast)
+    }
+
+    /// The canvas pixels it may touch.
+    fn bounds(&self) -> Rect {
+        let around =
+            |e: [f64; 4], by: f64| Rect::around(e[0] - by, e[1] - by, e[2] + by, e[3] + by);
+        let shows = |c: Option<[f32; 4]>| c.is_some_and(|c| c[3] > 0.0);
+        let [x, y, w, h] = self.rect;
+        let mut bounds = Rect::new(0, 0, 0, 0);
+        if (shows(self.fill) || shows(self.border.map(|b| b.colour))) && w > 0.0 && h > 0.0 {
+            bounds = around([x, y, x + w, y + h], 0.0);
+        }
+        if let (Some(s), Some(cast)) = (self.shadow, self.cast())
+            && s.colour[3] > 0.0
+        {
+            bounds = bounds.union(around(cast, SHADOW_SIGMAS * s.sigma));
+        }
+        bounds
+    }
+}
+
 impl Placed {
     fn of(b: &BoxShape) -> Placed {
+        let bounds = b.bounds();
         let [x, y, w, h] = b.rect;
         let edges = [x, y, x + w, y + h];
         let outer = shrunk(edges, b.radii);
@@ -306,19 +340,16 @@ impl Placed {
                 [less(bl, left), less(bl, bottom)],
             ],
         };
-        let ([dx, dy], sigma, spread, mut shade) =
-            b.shadow.map_or(([0.0; 2], 0.0, 0.0, [0.0; 4]), |s| {
-                (s.offset, s.sigma, s.spread, s.colour)
-            });
-        let cast = [
-            edges[0] + dx - spread,
-            edges[1] + dy - spread,
-            edges[2] + dx + spread,
-            edges[3] + dy + spread,
-        ];
-        if !(cast[2] > cast[0] && cast[3] > cast[1]) {
-            shade = [0.0; 4];
-        }
+        let (sigma, spread, mut shade) = b
+            .shadow
+            .map_or((0.0, 0.0, [0.0; 4]), |s| (s.sigma, s.spread, s.colour));
+        let cast = match b.cast() {
+            Some(cast) => cast,
+            None => {
+                shade = [0.0; 4];
+                edges
+            }
+        };
         let grown = b.radii.map(|r| {
             let eased = if spread > 0.0 && r < spread {
                 1.0 + (r / spread - 1.0).powi(3)
@@ -327,16 +358,6 @@ impl Placed {
             };
             (r + spread * eased).max(0.0)
         });
-        let around =
-            |e: [f64; 4], by: f64| Rect::around(e[0] - by, e[1] - by, e[2] + by, e[3] + by);
-        let nothing = Rect::new(0, 0, 0, 0);
-        let mut bounds = nothing;
-        if (fill[3] > 0.0 || border[3] > 0.0) && w > 0.0 && h > 0.0 {
-            bounds = around(edges, 0.0);
-        }
-        if shade[3] > 0.0 {
-            bounds = bounds.union(around(cast, SHADOW_SIGMAS * sigma));
-        }
         Placed {
             bounds,
             outer,
@@ -468,15 +489,17 @@ fn binned(
 }
 
 impl Boxes {
-    fn placed(&self) -> Vec<Placed> {
-        self.boxes.iter().map(Placed::of).collect()
+    /// Those that may touch `out`.
+    fn placed(&self, out: Rect) -> Vec<Placed> {
+        let seen = |b: &&BoxShape| !b.bounds().intersect(out).is_empty();
+        self.boxes.iter().filter(seen).map(Placed::of).collect()
     }
 
     /// The device's words for `out` (`ops/boxes.wgsl`, `tpl_tiles.wgsl`): the
     /// records' count, the tiles' count, the records, every tile of `out`,
     /// where each one's entries start, and the entries.
     pub(crate) fn table(&self, out: Rect) -> Result<Vec<u32>, PixlError> {
-        let placed = self.placed();
+        let placed = self.placed(out);
         let (starts, entries) = binned(&placed, out, [TILE, TILE])?;
         let tiles = starts.len() as u32 - 1;
         let mut words =
@@ -604,14 +627,14 @@ impl Op for Boxes {
             return None;
         };
         ((self.width, self.height) == (e.width, e.height))
-            .then(|| unlike(&self.boxes, &e.boxes, |b| Placed::of(b).bounds))
+            .then(|| unlike(&self.boxes, &e.boxes, BoxShape::bounds))
     }
 
     fn ink(&self) -> Option<Ink> {
         let bounds = self
             .boxes
             .iter()
-            .map(|b| Placed::of(b).bounds)
+            .map(BoxShape::bounds)
             .fold(Rect::new(0, 0, 0, 0), Rect::union);
         Some(Ink::Over(UNDER, bounds))
     }
@@ -640,7 +663,7 @@ impl Op for Boxes {
             }
             None => vec![[0.0; 4]; out.pixels()],
         };
-        let placed = self.placed();
+        let placed = self.placed(out);
         let row = (out.width as usize).max(1);
         let (starts, entries) = binned(&placed, out, [out.width.max(1), TILE])?;
         let band_len = row * TILE as usize;
