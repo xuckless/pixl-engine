@@ -47,6 +47,10 @@ use crate::vector_tiles::Grid;
 
 type At = (Uid, Time);
 
+/// A node by its place in the graph, at a time: what the walks that build
+/// instances know it by, so none looks a uid up.
+type Spot = (usize, Time);
+
 /// The most paints a group drawn by its reader holds, and the most clips one
 /// mask drawn so multiplies: each pixel walks them all, so past either the
 /// picture or plane is made.
@@ -149,13 +153,13 @@ struct Draft<'g> {
     payload: [u8; 32],
     kind_of: KindOf,
     /// Each edge's port and what it reads.
-    edges: Vec<(usize, At)>,
+    edges: Vec<(usize, Spot)>,
 }
 
 /// What `Run::draft` came to.
 enum Drafted<'g> {
     /// Its curves' drivers, to be built first.
-    Needs(Vec<At>),
+    Needs(Vec<Spot>),
     Made(Draft<'g>),
 }
 
@@ -188,6 +192,33 @@ impl<T> Index<usize> for Rows<T> {
     }
 }
 
+/// Where each node's instance at a time is in `Run::insts`.
+struct Ids {
+    /// Of each node, the first built: in most graphs the only one.
+    first: Vec<Option<(Time, usize)>>,
+    /// Those of a node read at further times.
+    more: HashMap<Spot, usize>,
+}
+
+impl Ids {
+    fn get(&self, at: Spot) -> Option<usize> {
+        match self.first[at.0] {
+            Some((t, id)) if t == at.1 => Some(id),
+            Some(_) => self.more.get(&at).copied(),
+            None => None,
+        }
+    }
+
+    fn insert(&mut self, at: Spot, id: usize) {
+        match &mut self.first[at.0] {
+            Some(_) => {
+                self.more.insert(at, id);
+            }
+            empty => *empty = Some((at.1, id)),
+        }
+    }
+}
+
 /// What the walks over the instances know of one (see `Run::extents`).
 #[derive(Clone, Copy)]
 enum Mark {
@@ -208,8 +239,8 @@ struct Checked<'g> {
     base: Vec<OpOf<'g>>,
     /// Each node's stated payload as written (kept on the node itself).
     written: Vec<Arc<Written>>,
-    /// Each input's port index.
-    ports: Rows<usize>,
+    /// Each input's port index, and its producer's place in the graph.
+    inputs: Rows<(usize, usize)>,
 }
 
 /// The instances a set of targets reaches and their extents (see
@@ -294,13 +325,13 @@ pub(crate) struct Run<'r> {
     g: Checked<'r>,
     cancel: Cancel<'r>,
     checks: Checks,
-    /// Every instance built, each after what it reads; `ids` is where each
-    /// `(uid, time)` lies in it. Past the build an instance is its place.
+    /// Every instance built, each after what it reads.
     insts: Vec<Rc<Inst<'r>>>,
-    ids: HashMap<At, usize>,
+    ids: Ids,
     /// The walks' scratch, by instance; all `Unseen` between them.
     marks: Vec<Mark>,
-    params: HashMap<usize, Done>,
+    /// Of each instance, its parameter value once one is asked for.
+    params: Vec<Option<Done>>,
     reports: Vec<NodeReport>,
     transfers: Vec<Transfer>,
 }
@@ -345,7 +376,7 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
         );
     }
     let missing = |u: Uid, f: &str| PixlError::invalid(f, format!("no node has uid {u}"));
-    let mut ports = Rows::with_rows(graph.nodes.len());
+    let mut inputs = Rows::with_rows(graph.nodes.len());
     let mut deps = Rows::with_rows(graph.nodes.len());
     // The edges on each port of the node in hand.
     let mut count = Vec::new();
@@ -391,7 +422,7 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
                     format!("port {:?} takes one edge", input.port),
                 ));
             }
-            ports.flat.push(p);
+            inputs.flat.push((p, from));
             deps.flat.push(from);
         }
         if let Some(s) = specs
@@ -430,7 +461,7 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
                 deps.flat.push(d);
             }
         }
-        ports.end();
+        inputs.end();
         deps.end();
     }
     for (i, o) in graph.outputs.iter().enumerate() {
@@ -462,7 +493,7 @@ fn check<'g>(req: &'g RenderRequest) -> Result<Checked<'g>, PixlError> {
         index,
         base,
         written,
-        ports,
+        inputs,
     })
 }
 
@@ -512,9 +543,12 @@ impl<'r> Run<'r> {
             cancel: Cancel::of(req.cancel.as_ref()),
             checks: Checks::new(),
             insts: Vec::new(),
-            ids: HashMap::new(),
+            ids: Ids {
+                first: vec![None; req.graph.nodes.len()],
+                more: HashMap::new(),
+            },
             marks: Vec::new(),
-            params: HashMap::new(),
+            params: Vec::new(),
             reports: Vec::new(),
             transfers: Vec::new(),
         })
@@ -535,7 +569,7 @@ impl<'r> Run<'r> {
 
     /// The instance `at` passes on (itself, or what its wire leads to), by
     /// its place in `insts`.
-    fn target(&mut self, at: At) -> Result<usize, PixlError> {
+    fn target(&mut self, at: Spot) -> Result<usize, PixlError> {
         let id = self.instance(at)?;
         Ok(self.insts[id].alias.unwrap_or(id))
     }
@@ -543,7 +577,7 @@ impl<'r> Run<'r> {
     /// Instance `id`'s parameter value, evaluated by its own render
     /// (memoised).
     fn param(&mut self, id: usize) -> Result<Done, PixlError> {
-        if let Some(d) = self.params.get(&id) {
+        if let Some(d) = &self.params[id] {
             return Ok(d.clone());
         }
         let at = self.insts[id].at;
@@ -554,7 +588,7 @@ impl<'r> Run<'r> {
                 .pop()
                 .ok_or_else(|| PixlError::invariant(&node_field(at.0), "a driver made no value"))?,
         };
-        self.params.insert(id, d.clone());
+        self.params[id] = Some(d.clone());
         Ok(d)
     }
 
@@ -704,7 +738,7 @@ impl<'r> Run<'r> {
         Ok(Some(made))
     }
 
-    fn scalar(&mut self, at: At) -> Result<f64, PixlError> {
+    fn scalar(&mut self, at: Spot) -> Result<f64, PixlError> {
         let id = self.target(at)?;
         let at = self.insts[id].at;
         match self.param(id)?.host() {
@@ -728,13 +762,13 @@ impl<'r> Run<'r> {
     /// is as long as the caller likes and must not grow the call stack. Each
     /// is drafted once: its curves' drivers, then (its payload resolved) its
     /// producers.
-    fn instance(&mut self, at: At) -> Result<usize, PixlError> {
-        if let Some(&id) = self.ids.get(&at) {
+    fn instance(&mut self, at: Spot) -> Result<usize, PixlError> {
+        if let Some(id) = self.ids.get(at) {
             return Ok(id);
         }
-        let mut stack: Vec<(At, Option<Draft<'r>>)> = vec![(at, None)];
+        let mut stack: Vec<(Spot, Option<Draft<'r>>)> = vec![(at, None)];
         while let Some((top, draft)) = stack.pop() {
-            if self.ids.contains_key(&top) {
+            if self.ids.get(top).is_some() {
                 continue;
             }
             let draft = match draft {
@@ -756,27 +790,27 @@ impl<'r> Run<'r> {
                 stack.extend(needs.into_iter().rev().map(|n| (n, None)));
             }
         }
-        self.ids
-            .get(&at)
-            .copied()
-            .ok_or_else(|| PixlError::invariant(&node_field(at.0), "an instance was not built"))
+        self.ids.get(at).ok_or_else(|| {
+            let field = node_field(self.g.graph.nodes[at.0].uid);
+            PixlError::invariant(&field, "an instance was not built")
+        })
     }
 
     /// Those of `deps` with no instance yet.
-    fn unbuilt(&self, deps: impl Iterator<Item = At>) -> Vec<At> {
-        deps.filter(|d| !self.ids.contains_key(d)).collect()
+    fn unbuilt(&self, deps: impl Iterator<Item = Spot>) -> Vec<Spot> {
+        deps.filter(|&d| self.ids.get(d).is_none()).collect()
     }
 
     /// Instance `at` up to its edges, or the drivers to be built before it
     /// can be.
-    fn draft(&mut self, at: At) -> Result<Drafted<'r>, PixlError> {
-        let (uid, t) = at;
+    fn draft(&mut self, at: Spot) -> Result<Drafted<'r>, PixlError> {
+        let (ni, t) = at;
         let graph = self.g.graph;
-        let ni = self.g.index[&uid];
         let node = &graph.nodes[ni];
+        let uid = node.uid;
         let field = LazyCell::new(|| node_field(uid));
         let drivers = node.curves.iter().flat_map(|c| c.curve.refs());
-        let needs = self.unbuilt(drivers.map(|u| (u, t)));
+        let needs = self.unbuilt(drivers.map(|u| (self.g.index[&u], t)));
         if !needs.is_empty() {
             return Ok(Drafted::Needs(needs));
         }
@@ -790,7 +824,10 @@ impl<'r> Run<'r> {
             let mut values = Vec::with_capacity(node.curves.len());
             for (i, c) in node.curves.iter().enumerate() {
                 let cf = format!("{}.curves[{i}].curve", *field);
-                values.push(c.curve.sample(t, &cf, &mut |u| self.scalar((u, t)))?);
+                values.push(
+                    c.curve
+                        .sample(t, &cf, &mut |u| self.scalar((self.g.index[&u], t)))?,
+                );
             }
             let kind = curve::resolve(&node.kind, &node.curves, &values, &field)?;
             (
@@ -814,10 +851,9 @@ impl<'r> Run<'r> {
             kind_of = KindOf::Resolved(Box::new(kind));
         }
         let mut edges = Vec::with_capacity(node.inputs.len());
-        for (k, input) in node.inputs.iter().enumerate() {
-            let port = self.g.ports[ni][k];
+        for &(port, from) in &self.g.inputs[ni] {
             for t2 in op.times(t, port, self.req.span) {
-                edges.push((port, (input.from, t2)));
+                edges.push((port, (from, t2)));
             }
         }
         Ok(Drafted::Made(Draft {
@@ -830,8 +866,8 @@ impl<'r> Run<'r> {
     }
 
     /// Insert instance `at` from its `draft`, every producer built.
-    fn build(&mut self, at: At, draft: Draft<'r>) -> Result<(), PixlError> {
-        let (uid, t) = at;
+    fn build(&mut self, at: Spot, draft: Draft<'r>) -> Result<(), PixlError> {
+        let t = at.1;
         let Draft {
             node: ni,
             op,
@@ -841,6 +877,7 @@ impl<'r> Run<'r> {
         } = draft;
         let graph = self.g.graph;
         let node = &graph.nodes[ni];
+        let uid = node.uid;
         let field = LazyCell::new(|| node_field(uid));
         let mut srcs = Vec::with_capacity(edges.len());
         for (port, edge) in edges {
@@ -887,7 +924,7 @@ impl<'r> Run<'r> {
             None => None,
         };
         let inst = Rc::new(Inst {
-            at,
+            at: (uid, t),
             node: ni,
             kind: node.kind.name(),
             varies: op.time_varying()
@@ -903,6 +940,7 @@ impl<'r> Run<'r> {
         });
         self.ids.insert(at, self.insts.len());
         self.insts.push(inst);
+        self.params.push(None);
         Ok(())
     }
 
@@ -929,8 +967,8 @@ impl<'r> Run<'r> {
     /// forward.
     fn extents(&mut self, targets: &[At]) -> Result<Extents<'r>, PixlError> {
         let mut wanted = Vec::with_capacity(targets.len());
-        for &t in targets {
-            wanted.push(self.target(t)?);
+        for (uid, t) in targets {
+            wanted.push(self.target((self.g.index[uid], *t))?);
         }
 
         // Every instance the targets reach through non-parameter edges
