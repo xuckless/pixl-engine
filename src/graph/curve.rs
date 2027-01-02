@@ -788,8 +788,7 @@ fn resolve_json(
             let leaf = payload
                 .pointer_mut(path)
                 .ok_or_else(|| bad("names no field of the payload"))?;
-            assign_json_leaf(leaf, LeafAssign::Sample(v))
-                .map_err(|e| refused(e, i, v, field))?;
+            assign_json_leaf(leaf, LeafAssign::Sample(v)).map_err(|e| refused(e, i, v, field))?;
         }
         serde_json::from_value(doc).map_err(|e| {
             // Named by the curve when it is the only one; else replaced below.
@@ -1335,12 +1334,7 @@ mod tests {
                 json!({ "mode": "Screen", "space": "LinearWorking" }),
             ),
             ("Matrix4", &matrix, "/matrix/12", json!(3.5)),
-            (
-                "GradeOps",
-                &grade,
-                "/ops/0/Primary/exposure",
-                json!(0.1),
-            ),
+            ("GradeOps", &grade, "/ops/0/Primary/exposure", json!(0.1)),
             ("GradeOps", &grade, "/ops/0/Primary/gain/g", json!(1.3)),
             ("VectorFill", &fill, "/paint/Solid", json!([1.0, 0.5, 0.25])),
             ("VectorFill", &fill, "/paint/Solid/1", json!(0.5)),

@@ -187,8 +187,8 @@ fn apply(
             // shape claims is not borrowed to change: that copies a shared
             // kind, and the round-trip replaces it whole.
             let kind = &mut g.nodes[i].kind;
-            let patched = typed(kind, path)
-                .then(|| patch_typed_leaf(kind, path, LeafAssign::Json(value)));
+            let patched =
+                typed(kind, path).then(|| patch_typed_leaf(kind, path, LeafAssign::Json(value)));
             let old = match patched {
                 Some(Ok(TypedPatch::Applied(Some(old)))) => old,
                 Some(Ok(TypedPatch::Applied(None))) => {

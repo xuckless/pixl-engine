@@ -847,10 +847,7 @@ impl<'r> Run<'r> {
     /// graph checked once. A uid the graph has no node of is refused by `node`.
     pub(crate) fn extent(&mut self, (uid, t): At) -> Result<Option<Rect>, PixlError> {
         if !self.g.index.contains_key(&uid) {
-            return Err(PixlError::invalid(
-                "node",
-                format!("no node has uid {uid}"),
-            ));
+            return Err(PixlError::invalid("node", format!("no node has uid {uid}")));
         }
         let p = self.extents(&[(uid, t)])?;
         Ok(p.ext[p.wanted[0]])

@@ -12,6 +12,7 @@ use crate::graph::{
     Arity, EvalCx, ImageValue, Inputs, Op, PlanCx, PlaneRole, PlaneValue, PortSpec, Reach, Rect,
     Value, ValueType,
 };
+use crate::par;
 
 /// Port `image`, RGB: the value `v` of each pixel is the weighted sum of its
 /// channels as encoded in `space`, and `range` says how much of a pixel of that
