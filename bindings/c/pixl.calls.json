@@ -67,6 +67,21 @@
       "takes": []
     },
     {
+      "makes": [],
+      "name": "timecode",
+      "takes": []
+    },
+    {
+      "makes": [],
+      "name": "read_timecode",
+      "takes": []
+    },
+    {
+      "makes": [],
+      "name": "edit_curve",
+      "takes": []
+    },
+    {
       "makes": [
         "graph"
       ],

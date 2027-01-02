@@ -9058,7 +9058,7 @@ fn host_device(limits: wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
 #[test]
 fn a_session_on_the_hosts_device_renders_and_refuses_too_little_of_it() {
     let short = wgpu::Limits {
-        max_storage_buffers_per_shader_stage: 4,
+        max_compute_workgroup_storage_size: 1024,
         ..wgpu::Limits::default()
     };
     let Some((device, queue)) = host_device(short) else {
@@ -9067,7 +9067,7 @@ fn a_session_on_the_hosts_device_renders_and_refuses_too_little_of_it() {
     let refused = GpuSession::on_device(&device, &queue).expect_err("too little");
     assert!(
         matches!(&refused, PixlError::InvalidRequest { field, .. }
-            if field == "device.limits.max_storage_buffers_per_shader_stage"),
+            if field == "device.limits.max_compute_workgroup_storage_size"),
         "{refused}"
     );
 

@@ -477,6 +477,25 @@
       "platform": null
     },
     {
+      "name": "pixl_player_swap_equal_power",
+      "returns": "PixlProgram *",
+      "params": [
+        {
+          "name": "player",
+          "type": "PixlPlayer *"
+        },
+        {
+          "name": "program",
+          "type": "PixlProgram *"
+        },
+        {
+          "name": "fade",
+          "type": "uint32_t"
+        }
+      ],
+      "platform": null
+    },
+    {
       "name": "pixl_player_retired",
       "returns": "PixlProgram *",
       "params": [
