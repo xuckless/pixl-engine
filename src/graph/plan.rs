@@ -852,6 +852,12 @@ impl<'r> Run<'r> {
         let Some(before) = self.before.take() else {
             return;
         };
+        // One each a stop, but for a driver's: no list grows as it is taken up.
+        let n = before.stops.len();
+        self.insts.reserve(n);
+        self.params.reserve(n);
+        self.stood.reserve(n);
+        self.keyed.reserve(n);
         let holds = self.g.stands
             && before.targets == targets
             && before.scale == self.req.scale
