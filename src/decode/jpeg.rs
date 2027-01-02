@@ -18,11 +18,24 @@ const MAX_SCANS: usize = 500;
 /// libjpeg does (stray bytes and fill bytes skipped, stop at `EOI`). Run
 /// before libjpeg-turbo is given a file to decode.
 pub(crate) fn check_scans(data: &[u8]) -> Result<(), PixlError> {
+    // Entropy data is nearly all of a file: its 0xFF bytes are found eight
+    // bytes at a time. A byte of `!word` is zero where the word's is 0xFF, and
+    // the lowest bit of `hit` marks the first such byte exactly.
+    const ONES: u64 = u64::from_ne_bytes([0x01; 8]);
+    const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
     let (mut at, mut scans) = (2usize, 0usize);
-    while let Some(skip) = data
-        .get(at..)
-        .and_then(|rest| rest.iter().position(|&b| b == 0xFF))
-    {
+    while let Some(skip) = data.get(at..).and_then(|rest| {
+        let (words, tail) = rest.as_chunks::<8>();
+        let in_words = words.iter().enumerate().find_map(|(k, &word)| {
+            let x = !u64::from_le_bytes(word);
+            let hit = x.wrapping_sub(ONES) & !x & HIGHS;
+            (hit != 0).then(|| k * 8 + hit.trailing_zeros() as usize / 8)
+        });
+        in_words.or_else(|| {
+            let in_tail = tail.iter().position(|&b| b == 0xFF);
+            in_tail.map(|i| words.len() * 8 + i)
+        })
+    }) {
         at += skip + 1;
         while data.get(at) == Some(&0xFF) {
             at += 1;
@@ -657,6 +670,22 @@ mod tests {
             .err()
             .map(|e| e.to_string());
         assert!(detail.is_some_and(|d| d.contains("scans")));
+    }
+
+    /// A marker is found wherever it falls among the words the search takes:
+    /// after any length of data, of bytes near 0xFF, stuffed 0xFF bytes and
+    /// restart markers.
+    #[test]
+    fn a_scan_is_found_at_every_offset() {
+        let data: &[u8] = &[0xFE, 0x7F, 0x80, 0xFF, 0x00, 0x01, 0xFF, 0xD3, 0xFE];
+        for filler in 0..=40 {
+            let filler: Vec<u8> = data.iter().copied().cycle().take(filler).collect();
+            // A filler cut after an 0xFF is a fill byte before the marker.
+            let scan = [&filler[..], &[0xFF, 0xDA, 0x00, 0x02]].concat();
+            let stream = |n: usize| [&[0xFF, 0xD8][..], &scan.repeat(n), &[0xFF, 0xD9]].concat();
+            assert!(check_scans(&stream(MAX_SCANS)).is_ok(), "{}", filler.len());
+            assert!(check_scans(&stream(MAX_SCANS + 1)).is_err(), "{}", filler.len());
+        }
     }
 
     // ── The reduced decode (OBS-1) ──────────────────────────────────────────

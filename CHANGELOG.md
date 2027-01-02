@@ -10,6 +10,8 @@
 * **A gradient ramp made by itself is quicker on the CPU.** Its shape is read
   once, its stops are walked from the last point's, and points as far along as
   the one before take its colour. The same bits.
+* **A JPEG opens with less work.** The scan count before a decode finds its
+  markers eight bytes at a time.
 * **`FastPath::ReducedStills`.** A `DecodeFile` JPEG shown under half its size
   is decoded at 1/2, 1/4 or 1/8 by its own reduced inverse DCT.
 * **Photographs on the card.** An 8-bit `Still` under a matrix or grey profile
