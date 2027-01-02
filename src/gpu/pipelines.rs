@@ -385,15 +385,6 @@ impl Pipelines {
         }
     }
 
-    /// The build of `spec` that a dispatch asking for `build` runs: the first
-    /// of its stand-ins that is there, else `build`, to be compiled. Asked as
-    /// work is queued: `prepare` still makes what a stand-in stands for.
-    pub(super) fn held(&self, spec: &'static OpSpec, build: Build) -> Build {
-        let there = |b: &Build| self.is_built(Runs::Spec(spec, *b, "main"));
-        let mut stand_ins = spec.stand_ins(build).iter().copied();
-        stand_ins.find(there).unwrap_or(build)
-    }
-
     /// Those of `wanted` that are not there, compiled, each thread taking the
     /// next.
     pub(super) fn ready(
@@ -424,15 +415,13 @@ impl Pipelines {
         .collect()
     }
 
-    /// Every pipeline nothing has asked for yet, but for the stopgaps
-    /// ([`Build::stopgap`]): the longest sources first, which
+    /// Every pipeline nothing has asked for yet: the longest sources first, which
     /// take the driver longest, so a render beside this waits for its slowest
     /// kernel and not for a queue.
     pub(super) fn all(&self, threads: &Threads) -> Result<(), PixlError> {
         let mut specs: Vec<(&OpSpec, Build)> = GRAPH_SPECS
             .iter()
             .flat_map(|s| s.builds().iter().map(move |b| (*s, *b)))
-            .filter(|(_, b)| !b.stopgap())
             .collect();
         specs.sort_by_cached_key(|(s, b)| std::cmp::Reverse(spec::graph_module(s, *b).len()));
         let specs = specs

@@ -97,13 +97,17 @@ pub(crate) fn tag(image: &mut Image, colour: &SourceColour, field: &str) -> Resu
     match colour {
         SourceColour::Embedded => Ok(()),
         SourceColour::Stated { .. } | SourceColour::Hlg { .. } => {
-            let grey = image.channels < 3;
-            let icc = match &resolved.icc {
-                Some(icc) => icc.clone(),
-                None => cms::icc_bytes(&cms::source_profile(&resolved, grey)?)?,
+            // By its code where the space has one: a profile's move runs on the
+            // CPU alone.
+            image.meta.cicp = resolved.space.as_ref().and_then(|s| s.cicp());
+            image.meta.icc = match (&resolved.icc, image.meta.cicp) {
+                (Some(icc), _) => Some(icc.clone()),
+                (None, Some(_)) => None,
+                (None, None) => {
+                    let grey = image.channels < 3;
+                    Some(cms::icc_bytes(&cms::source_profile(&resolved, grey)?)?)
+                }
             };
-            image.meta.icc = Some(icc);
-            image.meta.cicp = None;
             Ok(())
         }
     }

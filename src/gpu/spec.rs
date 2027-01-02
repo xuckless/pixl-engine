@@ -476,7 +476,8 @@ impl PartialEq for OpSpec {
 /// costs it: a table too large for the registers sends the rest to memory too.
 /// So what is large and rarely needed is left out of the others, by the
 /// constants `WHOLE`, `BLENDS`, `TEXTURES` and `EFFECTS`, and the words say which
-/// a dispatch takes. The picture is the same by any that takes it.
+/// a dispatch takes, and never what happens to be compiled: two builds may differ in
+/// a sample's last bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Build {
     Whole,
@@ -491,17 +492,6 @@ pub(crate) enum Build {
     /// That one without see-through surfaces, shadows and environments: solid
     /// meshes and their lights.
     Bare,
-}
-
-impl Build {
-    /// Made only to be compiled sooner for a first picture: `prepare` leaves
-    /// it, and one of [`OpSpec::stand_ins`] takes its place once there.
-    pub(crate) fn stopgap(self) -> bool {
-        match self {
-            Build::Untextured | Build::Bare => true,
-            Build::Whole | Build::Lean | Build::Plain => false,
-        }
-    }
 }
 
 /// Whether a layer of blend mode `mode` (its place in `BLEND_MODES`) is laid with
@@ -568,21 +558,6 @@ impl OpSpec {
                     }
                 }
             },
-        }
-    }
-
-    /// The builds that run in `build`'s place once one is compiled, the first
-    /// first: each holds all `build` does. Of a scene's alone, whose smaller
-    /// builds are there to be compiled sooner; elsewhere the build asked for is
-    /// the one that runs.
-    pub(crate) fn stand_ins(&self, build: Build) -> &'static [Build] {
-        if !std::ptr::eq(self, &SCENE) {
-            return &[];
-        }
-        match build {
-            Build::Lean | Build::Untextured => &[Build::Lean, Build::Whole],
-            Build::Bare => &[Build::Lean, Build::Whole, Build::Bare, Build::Untextured],
-            Build::Whole | Build::Plain => &[],
         }
     }
 
@@ -2877,8 +2852,7 @@ pub(crate) fn graph_module(spec: &OpSpec, build: Build) -> String {
 mod tests {
     use super::*;
 
-    /// A scene's dispatch takes the least build that holds what its words state,
-    /// and only a build that holds that much stands in for it.
+    /// A scene's dispatch takes the least build that holds what its words state.
     #[test]
     fn a_scenes_words_choose_its_build() {
         let cases: [(&[&str], Build); 7] = [
@@ -2890,9 +2864,6 @@ mod tests {
             (&["samples"], Build::Whole),
             (&["samples", "textured", "effects"], Build::Whole),
         ];
-        // Each build holds every one before it.
-        let holds = [Build::Bare, Build::Untextured, Build::Lean, Build::Whole];
-        let rank = |b: Build| holds.iter().position(|h| *h == b);
         for (stated, want) in cases {
             let words: Vec<u32> = SCENE
                 .template
@@ -2905,16 +2876,6 @@ mod tests {
                 })
                 .collect();
             assert_eq!(SCENE.build(&words), want, "{stated:?}");
-            let stand_ins = SCENE.stand_ins(want);
-            assert!(
-                stand_ins.iter().all(|&b| rank(b) >= rank(want)),
-                "{stated:?}"
-            );
-        }
-        // What `prepare` leaves is stood in for by what it makes, first.
-        for &build in SCENE.builds().iter().filter(|b| b.stopgap()) {
-            let first = SCENE.stand_ins(build).first();
-            assert!(first.is_some_and(|b| !b.stopgap()), "{build:?}");
         }
     }
 }

@@ -34,9 +34,6 @@ Written 2027-01-02, to be proved and timed:
 3. **Work not done twice:** planning only what an edit reaches; a masked group run only where its mask is; optical
    flow, pattern tiles and paint tips kept; smaller first builds of the 3D kernel; wide CPU blurs in one walk. *Done
    when* each has the same bits as before and is timed; one that gains nothing is taken out.
-4. **Small text from stored letters.** A letter's coverage is worked out from canvas coordinates in 32-bit, so
-   it changes in its last bits as the letter moves and a stored one would not match. To do: work it out from the
-   letter's own corner, within the GPU's tolerance, the CPU's picture unchanged; then keep it.
 
 **Before it is released:** every suite on both drivers and the web's, every platform's set, the C header's check,
 and the slow tests by themselves: six RAW and model tests take over four minutes each, and one model comparison
@@ -115,7 +112,8 @@ PDF and SVG pages drawn sharp each frame (met when stretched).
 
 **Tried and left, so nobody does it twice:** 16-bit floats between nodes (P1: nothing on an RTX 5060, 6 % on an M2 Pro);
 the card's own samplers (P7); one shade for four 3D samples (P9); 16-byte pixels and textures for sources; a path filed
-only under the tiles it draws in; one square root a path; a third frame in flight.
+only under the tiles it draws in; one square root a path; a third frame in flight; letters' coverage kept in a sheet
+(a scrolled page is kept whole on the card and draws no letter; a zoom changes every one).
 
 ### Fast paths, each one stated
 

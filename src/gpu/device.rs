@@ -1674,8 +1674,7 @@ impl Recorder {
         if !matches!(&self.open, Some(Open::Run(run)) if !run.held_by(d)) {
             self.close()?;
         }
-        let asked = d.spec.build(&d.words[HEADER..]);
-        let build = self.session.dev.pipelines.held(d.spec, asked);
+        let build = d.spec.build(&d.words[HEADER..]);
         let runs = Runs::Spec(d.spec, build, d.entry);
         for bound in std::iter::once(&d.dst).chain(d.sources.iter().flatten()) {
             match bound {

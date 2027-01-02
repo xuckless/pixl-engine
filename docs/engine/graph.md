@@ -1725,10 +1725,10 @@ is recorded (`OpSpec::build`):
 | `Lean` | and textures |
 | `Whole` | and traced reflections, filters wider than bilinear |
 
-Each leaves out only what the scene cannot take, so all draw the same samples.
-`Bare` and `Untextured` are stopgaps: `prepare` does not make them, and once
-`Lean` or `Whole` is compiled it runs in their place (`OpSpec::stand_ins`).
-`Whole` likewise stands in for a `Lean` that is not yet there.
+Each leaves out only what the scene cannot take. A scene always runs its own build, never
+another that happens to be compiled: two builds may differ in a sample's last bit
+(700 of 17,000 samples by 1.2e-7 on an RTX 5060, none on an M2 Pro), and a picture may not depend on what was
+drawn before it.
 
 **Compiled kernels the host keeps.** On a device with wgpu's
 `PIPELINE_CACHE` (Vulkan), every pipeline is made in one cache, and
