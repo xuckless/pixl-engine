@@ -468,6 +468,22 @@ vector masks, fill opacity, Blend If, knockout, fill layers and layer effects. L
   the vector masks, effects, fill opacity and Blend If it leaves out.
 - Nothing writes a PDF, an SVG or a PSD yet (vector export is M4).
 
+- **To build once PIXL has been compared with other engines** (the owner, 2027-01-02), in this order:
+  1. **LCD text and hinting.** Coverage for each of a pixel's three colour stripes, in the stripe order the caller
+     states, and a font's own hints at a stated size. For interfaces on ordinary screens: macOS dropped LCD text, and a
+     dense screen does not need it. Never on by itself, and refused over a picture that is not opaque, where it has no
+     meaning. *Done when* each stripe's coverage equals the area worked out by hand, and hinted stems land on
+     whole pixels.
+  2. **A PDF writer.** Save a PDF whose pages were moved, added, removed, turned or annotated, the untouched pages kept
+     as the file had them, and write pages from a graph: shapes and text as such, the rest as pictures. It takes
+     its part of [vector export](#vector-export) ahead of M4. *Done when* what is written opens in PIXL and in two
+     other readers as the same page.
+  3. **The Photoshop effects left:** the inner shadow's offset and satin first, which are seen most; then glows from the
+     centre, the other bevels, and effects on a group. *Done when* each matches the picture Photoshop saved in the
+     file, within a stated tolerance.
+  - **Not now:** PDFs locked to a certificate (rare outside companies and governments). Refused by name today.
+  - **The host's:** HTML inside an SVG (`foreignObject`). A host with a layout engine draws it and hands PIXL the
+    picture; the import goes on listing what it skipped, and where.
 - *Under a user interface* (the owner, 2027-01-01). To draw an app's interface, and not
   only what is in it:
   - a start in 50 to 100 ms, where opening the GPU takes about 13 s cold (the cold
