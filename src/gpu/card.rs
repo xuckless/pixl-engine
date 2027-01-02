@@ -27,7 +27,7 @@ pub(super) const WGSL: &str = concat!(
 /// edges take a pass a sample, to the same bits.
 pub(super) fn takes_four(device: &wgpu::Device) -> bool {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let _module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("pixl sample index"),
         source: wgpu::ShaderSource::Wgsl(
             "@fragment fn f(@builtin(sample_index) s: u32) -> @location(0) u32 { return s; }"

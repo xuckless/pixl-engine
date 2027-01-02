@@ -2502,10 +2502,9 @@ impl<'r> Run<'r> {
                     && matches!(self.kind(&seen[n].i), NodeKind::Composite(_))
                     && near(n, composite::OVER).is_some_and(|o| {
                         let kind = self.kind(&seen[o].i);
-                        let path = matches!(
-                            kind,
-                            NodeKind::VectorFill(_) | NodeKind::VectorStroke(_)
-                        ) && paints[o].as_slice() == [o];
+                        let path =
+                            matches!(kind, NodeKind::VectorFill(_) | NodeKind::VectorStroke(_))
+                                && paints[o].as_slice() == [o];
                         on_cpu(o)
                             && uses[o] == 1
                             && whole[o].is_none()
@@ -2516,8 +2515,7 @@ impl<'r> Run<'r> {
         // Of those, the ones whose mask is paths' coverage.
         let clipped: Vec<bool> = (0..len)
             .map(|n| {
-                drawn_over[n]
-                    && near(n, composite::MASK).is_some_and(|m| !outlines[m].is_empty())
+                drawn_over[n] && near(n, composite::MASK).is_some_and(|m| !outlines[m].is_empty())
             })
             .collect();
         // The layers laid by the one over them: made from payloads alone, and
@@ -3417,9 +3415,9 @@ impl<'r> Run<'r> {
                         {
                             let value = |port: usize| {
                                 let mut edges = ins.iter().zip(&cuts);
-                                edges.find(|((p, _), _)| *p == port).and_then(
-                                    |((_, d), piece)| piece.as_ref().or_else(|| d.host()),
-                                )
+                                edges
+                                    .find(|((p, _), _)| *p == port)
+                                    .and_then(|((_, d), piece)| piece.as_ref().or_else(|| d.host()))
                             };
                             let base = taken.take().or_else(|| match value(composite::UNDER) {
                                 Some(Value::Image(img)) => Some(img.clone()),

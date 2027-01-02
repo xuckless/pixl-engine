@@ -443,7 +443,13 @@ impl Tile<'_, '_, '_> {
         for (j, y) in (at.y..at.bottom()).enumerate() {
             for (i, x) in (at.x..at.right()).enumerate() {
                 let k = j * w + i;
-                self.put(x, y, &over[k * 3..k * 3 + 3], &blended[k * 3..k * 3 + 3], by[k]);
+                self.put(
+                    x,
+                    y,
+                    &over[k * 3..k * 3 + 3],
+                    &blended[k * 3..k * 3 + 3],
+                    by[k],
+                );
             }
         }
         Ok(())
@@ -464,9 +470,7 @@ impl Tile<'_, '_, '_> {
     ) -> Option<([f32; 3], f32)> {
         let layer = self.layer;
         let (c, a) = sample(x, y)?;
-        if layer.own.is_some()
-            && !(c.iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(&a))
-        {
+        if layer.own.is_some() && !(c.iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(&a)) {
             self.saw.own = layer.own;
         }
         let mut s = layer.opacity * a;
@@ -537,6 +541,7 @@ impl Shapes {
 
     /// Append what `seen` ([`Shapes::outlined`]) lays on `out`: the paths, and
     /// a layer for each in order, as step `step` of a chain.
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn layers<'a>(
         &self,
         seen: &'a [(&'a Shape, Vec<Flat>)],
@@ -686,15 +691,7 @@ impl Op for Shapes {
         let seen = self.outlined(out, scale, &cx.threads);
         let run = run_ctx(cx, [self.width, self.height]);
         let (mut paths, mut layers) = (Vec::new(), Vec::new());
-        self.layers(
-            &seen,
-            out,
-            scale,
-            &run,
-            (0, field),
-            &mut paths,
-            &mut layers,
-        )?;
+        self.layers(&seen, out, scale, &run, (0, field), &mut paths, &mut layers)?;
         file(&paths, &cx.threads, cancel)?;
         // The plan checks the whole output after the node.
         lay(
