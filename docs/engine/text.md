@@ -87,7 +87,8 @@ cancel is checked between glyphs.
   and drawn as nothing, its room being layout's. `letter_spacing` is added after every cluster, `word_spacing`
   after spaces; letter spacing disconnects Arabic-like joins, so leave it 0.
 - **`TextLayout`**: line breaks by UAX #14 (greedy; a word wider than the
-  line stays whole and overflows; never inside a cluster), reordering by UAX #9 L2 with L1 for
+  line stays whole and overflows; never inside a cluster; an empty line's
+  `text` is the empty range at its own break), reordering by UAX #9 L2 with L1 for
   trailing spaces (hung, not counted in alignment; interior L1 is not
   applied), alignment `Start | Centre | End | Justify { last_line, gaps }` (`Start` and
   `End` are the paragraph's own edges, on a path too; justification widens the gaps

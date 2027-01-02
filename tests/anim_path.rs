@@ -561,26 +561,49 @@ fn text_metrics_are_the_fonts_own_numbers() {
         width: 400.0,
         height: BoxHeight::Fixed(110.0),
     };
-    // Each line: its bytes (`None` is an empty line), its glyphs and its
-    // width. Lines stack 110 apart from y 20.
-    type Line = (Option<(usize, usize)>, (usize, usize), f32);
-    let cases: [(&str, Frame, &[Line], Option<(usize, usize)>); 5] = [
-        ("AA", point(), &[(Some((0, 2)), (0, 2), 200.0)], None),
+    // Each line: its bytes (an empty line's are at its break), its glyphs and
+    // its width. Lines stack 110 apart from y 20.
+    type Line = ((usize, usize), (usize, usize), f32);
+    let cases: [(&str, Frame, &[Line], Option<(usize, usize)>); 7] = [
+        ("AA", point(), &[((0, 2), (0, 2), 200.0)], None),
         // A trailing space is hung: not placed, not measured.
-        ("A ", point(), &[(Some((0, 1)), (0, 1), 100.0)], None),
+        ("A ", point(), &[((0, 1), (0, 1), 100.0)], None),
         (
             "AA\nB",
             point(),
-            &[(Some((0, 2)), (0, 2), 200.0), (Some((3, 4)), (2, 3), 100.0)],
+            &[((0, 2), (0, 2), 200.0), ((3, 4), (2, 3), 100.0)],
             None,
         ),
         (
             "A\n\nB",
             point(),
             &[
-                (Some((0, 1)), (0, 1), 100.0),
-                (None, (1, 1), 0.0),
-                (Some((3, 4)), (1, 2), 100.0),
+                ((0, 1), (0, 1), 100.0),
+                ((2, 2), (1, 1), 0.0),
+                ((3, 4), (1, 2), 100.0),
+            ],
+            None,
+        ),
+        // Two empty lines, one after the other, and two before any text; a
+        // return and line feed is one break.
+        (
+            "A\r\n\r\n\nB",
+            point(),
+            &[
+                ((0, 1), (0, 1), 100.0),
+                ((3, 3), (1, 1), 0.0),
+                ((5, 5), (1, 1), 0.0),
+                ((6, 7), (1, 2), 100.0),
+            ],
+            None,
+        ),
+        (
+            "\n\nB",
+            point(),
+            &[
+                ((0, 0), (0, 0), 0.0),
+                ((1, 1), (0, 0), 0.0),
+                ((2, 3), (0, 1), 100.0),
             ],
             None,
         ),
@@ -588,7 +611,7 @@ fn text_metrics_are_the_fonts_own_numbers() {
         (
             "A\nB",
             one_line_box,
-            &[(Some((0, 1)), (0, 1), 100.0), (Some((2, 3)), (1, 2), 100.0)],
+            &[((0, 1), (0, 1), 100.0), ((2, 3), (1, 2), 100.0)],
             Some((2, 3)),
         ),
     ];
@@ -603,10 +626,7 @@ fn text_metrics_are_the_fonts_own_numbers() {
         for (i, (line, (bytes, placed, width))) in got.lines.iter().zip(lines).enumerate() {
             let top = 20.0 + 110.0 * i as f32;
             widest = widest.max(*width);
-            match bytes {
-                Some((from, to)) => assert_eq!(line.text, *from..*to, "{text:?} {i}"),
-                None => assert!(line.text.is_empty(), "{text:?} {i}"),
-            }
+            assert_eq!(line.text, bytes.0..bytes.1, "{text:?} {i}");
             assert_eq!(line.placed, placed.0..placed.1, "{text:?} {i}");
             assert_eq!((line.frame, line.rtl), (0, false), "{text:?} {i}");
             let want = [10.0, top, 10.0 + width, top + 110.0];
