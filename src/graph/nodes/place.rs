@@ -221,7 +221,6 @@ impl Inverse {
     /// [`warp::warp_axes`]'s two tables for `out`: each source axis's point,
     /// from `from`, and minification, at each pixel of the output axis it
     /// moves along — [`Self::at`]'s own numbers.
-    #[expect(clippy::type_complexity)]
     fn tables(&self, axes: Axes, out: Rect, from: (f64, f64)) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
         let first = (out.x as f64 + 0.5, out.y as f64 + 0.5);
         let across = (0..out.width).map(|i| self.at(out.x as f64 + f64::from(i) + 0.5, first.1));

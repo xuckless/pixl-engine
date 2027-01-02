@@ -465,8 +465,8 @@ fn along_x<const CH: usize>(
     let mut line = [0f32; CH];
     for (&x, &wx) in index.iter().zip(weight) {
         let v = &colour[(row + x) * CH..][..CH];
-        for c in 0..CH {
-            line[c] += wx * v[c];
+        for (sum, v) in line.iter_mut().zip(v) {
+            *sum += wx * v;
         }
     }
     let mut line_a = 0f32;

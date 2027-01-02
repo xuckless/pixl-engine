@@ -139,47 +139,23 @@ impl RampFill {
 
     /// How far along the ramp the point `p` of its own space lies: 0 at its
     /// start and 1 at its end.
-    ///
-    /// On a radial ramp `t` names the circle of radius `r0 + t·k` round
-    /// `focus + t·axis` that `p` is on: with `d = p − focus`,
-    /// `lead·t² + 2(d·axis + r0·k)·t − (d² − r0²) = 0`, and the greater root is
-    /// the circle drawn last.
     pub(crate) fn along(&self, p: [f64; 2]) -> f64 {
-        match self.shape {
-            RampShape::Linear { from, to } => {
-                let from = from.map(f64::from);
-                let run = [0, 1].map(|i| f64::from(to[i]) - from[i]);
-                let whole = run[0] * run[0] + run[1] * run[1];
-                if whole > 0.0 {
-                    ((p[0] - from[0]) * run[0] + (p[1] - from[1]) * run[1]) / whole
-                } else {
-                    1.0
-                }
-            }
-            RampShape::Radial {
-                centre,
-                radius,
-                focus,
-                focus_radius,
-            } => {
-                let c = Cone::of(centre, radius, focus, focus_radius);
-                let d = [0, 1].map(|i| p[i] - c.focus[i]);
-                let half = d[0] * c.axis[0] + d[1] * c.axis[1] + c.focus_radius * c.growth;
-                let out = d[0] * d[0] + d[1] * d[1] - c.focus_radius * c.focus_radius;
-                ((half * half + c.lead * out).max(0.0).sqrt() - half) / c.lead
-            }
-        }
+        Course::of(self.shape).along(p)
     }
 
-    /// The straight colour and alpha `t` along.
-    pub(crate) fn at(&self, t: f64) -> [f32; 4] {
-        let t = match self.spread {
+    /// `t` brought within the ramp by its `spread`.
+    fn spread_of(&self, t: f64) -> f64 {
+        match self.spread {
             RampSpread::Pad => t.clamp(0.0, 1.0),
             RampSpread::Repeat => t - t.floor(),
             RampSpread::Reflect => 1.0 - (t - 2.0 * (t / 2.0).floor() - 1.0).abs(),
-        };
+        }
+    }
+
+    /// The straight colour and alpha at `t`, which `next` stops lie at or
+    /// before.
+    fn between(&self, next: usize, t: f64) -> [f32; 4] {
         let of = |s: &RampStop| [s.colour[0], s.colour[1], s.colour[2], s.alpha];
-        let next = self.stops.partition_point(|s| f64::from(s.position) <= t);
         match (
             next.checked_sub(1).map(|i| &self.stops[i]),
             self.stops.get(next),
@@ -193,6 +169,121 @@ impl RampFill {
             (Some(end), None) | (None, Some(end)) => of(end),
             (None, None) => [0.0; 4],
         }
+    }
+
+    /// The straight colour and alpha `t` along.
+    pub(crate) fn at(&self, t: f64) -> [f32; 4] {
+        let t = self.spread_of(t);
+        let next = self.stops.partition_point(|s| f64::from(s.position) <= t);
+        self.between(next, t)
+    }
+
+    /// The ramp painted point after point through `rows` ([`RampFill::rows`]).
+    pub(crate) fn painter(&self, rows: [[f64; 3]; 2]) -> Painter<'_> {
+        Painter {
+            ramp: self,
+            course: Course::of(self.shape),
+            rows,
+            next: 0,
+            held: None,
+        }
+    }
+}
+
+/// A [`RampShape`] with what [`RampFill::along`] takes from it once.
+enum Course {
+    Line {
+        from: [f64; 2],
+        run: [f64; 2],
+        /// `|run|²`.
+        whole: f64,
+    },
+    Cone(Cone),
+}
+
+impl Course {
+    fn of(shape: RampShape) -> Course {
+        match shape {
+            RampShape::Linear { from, to } => {
+                let from = from.map(f64::from);
+                let run = [0, 1].map(|i| f64::from(to[i]) - from[i]);
+                let whole = run[0] * run[0] + run[1] * run[1];
+                Course::Line { from, run, whole }
+            }
+            RampShape::Radial {
+                centre,
+                radius,
+                focus,
+                focus_radius,
+            } => Course::Cone(Cone::of(centre, radius, focus, focus_radius)),
+        }
+    }
+
+    /// On a radial ramp `t` names the circle of radius `r0 + t·k` round
+    /// `focus + t·axis` that `p` is on: with `d = p − focus`,
+    /// `lead·t² + 2(d·axis + r0·k)·t − (d² − r0²) = 0`, and the greater root is
+    /// the circle drawn last.
+    #[inline]
+    fn along(&self, p: [f64; 2]) -> f64 {
+        match self {
+            Course::Line { from, run, whole } => {
+                if *whole > 0.0 {
+                    ((p[0] - from[0]) * run[0] + (p[1] - from[1]) * run[1]) / whole
+                } else {
+                    1.0
+                }
+            }
+            Course::Cone(c) => {
+                let d = [0, 1].map(|i| p[i] - c.focus[i]);
+                let half = d[0] * c.axis[0] + d[1] * c.axis[1] + c.focus_radius * c.growth;
+                let out = d[0] * d[0] + d[1] * d[1] - c.focus_radius * c.focus_radius;
+                ((half * half + c.lead * out).max(0.0).sqrt() - half) / c.lead
+            }
+        }
+    }
+}
+
+/// A [`RampFill`] painted point after point: each answer is what
+/// [`RampFill::at`] of [`RampFill::along`] gives there. Neighbours lie close
+/// along the ramp, so the stop is walked to from the last one, and a point as
+/// far along as the last (a row across the ramp, a padded end) takes its
+/// colour.
+pub(crate) struct Painter<'a> {
+    ramp: &'a RampFill,
+    course: Course,
+    rows: [[f64; 3]; 2],
+    /// The stops at or before the last point.
+    next: usize,
+    /// The last point's place along the ramp, by its bits, and its colour.
+    held: Option<(u64, [f32; 4])>,
+}
+
+impl Painter<'_> {
+    /// The straight colour and alpha at the canvas point `p`.
+    #[inline]
+    pub(crate) fn at(&mut self, p: [f64; 2]) -> [f32; 4] {
+        let q = self.rows.map(|r| r[0] * p[0] + r[1] * p[1] + r[2]);
+        let t = self.ramp.spread_of(self.course.along(q));
+        if let Some((bits, colour)) = self.held
+            && bits == t.to_bits()
+        {
+            return colour;
+        }
+        let stops = &self.ramp.stops;
+        while stops
+            .get(self.next)
+            .is_some_and(|s| f64::from(s.position) <= t)
+        {
+            self.next += 1;
+        }
+        // Back past every stop that lies after `t`; all of them for a `t` that
+        // is not a number, as the search has it.
+        while self.next > 0 && (t.is_nan() || f64::from(stops[self.next - 1].position) > t) {
+            self.next -= 1;
+        }
+        let colour = self.ramp.between(self.next, t);
+        self.held = Some((t.to_bits(), colour));
+        colour
     }
 }
 
@@ -284,7 +375,10 @@ impl Op for RampFill {
             rect,
             &Proxy::of(self.canvas, cx.plan.scale),
             &cx.threads,
-            |p| self.at(self.along(rows.map(|r| r[0] * p[0] + r[1] * p[1] + r[2]))),
+            || {
+                let mut painter = self.painter(rows);
+                move |p| painter.at(p)
+            },
         ))
     }
 }
@@ -331,6 +425,54 @@ mod tests {
             let r = ramp(line, spread);
             let got = r.at(r.along([x, 3.0]));
             assert_eq!([got[0], got[3]], want, "{spread:?} {x}");
+        }
+    }
+
+    /// Walked from point to point, the painter gives what each point gives by
+    /// itself: runs of one place, jumps both ways over hard stops, every shape
+    /// and spread.
+    #[test]
+    fn a_painter_is_every_points_own() {
+        let shapes = [
+            RampShape::Linear {
+                from: [1.0, 2.0],
+                to: [9.0, 2.0],
+            },
+            RampShape::Linear {
+                from: [2.0, 1.0],
+                to: [2.0, 7.0],
+            },
+            RampShape::Linear {
+                from: [3.0, 3.0],
+                to: [3.0, 3.0],
+            },
+            RampShape::Radial {
+                centre: [20.0, 12.0],
+                radius: 14.0,
+                focus: [24.0, 10.0],
+                focus_radius: 1.5,
+            },
+        ];
+        let rows = [[0.7, 0.2, -3.0], [-0.1, 1.3, 0.5]];
+        let level = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        for shape in shapes {
+            for spread in [RampSpread::Pad, RampSpread::Repeat, RampSpread::Reflect] {
+                for rows in [rows, level] {
+                    let r = ramp(shape, spread);
+                    let mut painter = r.painter(rows);
+                    for y in 0..40 {
+                        for x in 0..64 {
+                            // Every third row from the right.
+                            let x = if y % 3 == 0 { 63 - x } else { x };
+                            let p = [f64::from(x) - 7.5, f64::from(y) - 5.5];
+                            let q = rows.map(|m| m[0] * p[0] + m[1] * p[1] + m[2]);
+                            let want = r.at(r.along(q)).map(f32::to_bits);
+                            let got = painter.at(p).map(f32::to_bits);
+                            assert_eq!(got, want, "{shape:?} {spread:?} {p:?}");
+                        }
+                    }
+                }
+            }
         }
     }
 

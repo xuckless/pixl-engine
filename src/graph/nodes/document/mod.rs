@@ -289,19 +289,20 @@ pub(crate) fn paint_image(
             Value::Image(Arc::new(straight_image(rect, rgb, alpha)))
         }
         (paint, coverage) => {
-            colour_image(coverage.as_deref(), rect, proxy, threads, |p| paint.at(p))
+            colour_image(coverage.as_deref(), rect, proxy, threads, || |p| paint.at(p))
         }
     }
 }
 
 /// The straight colour and alpha `at` gives each canvas point, times
 /// `coverage` (as [`paint_image`]), as an image.
-pub(crate) fn colour_image(
+pub(crate) fn colour_image<F: FnMut([f64; 2]) -> [f32; 4]>(
     coverage: Option<&[f32]>,
     rect: Rect,
     proxy: &Proxy,
     threads: &par::Threads,
-    at: impl Fn([f64; 2]) -> [f32; 4] + Sync,
+    // Makes what one run of rows paints with.
+    paint: impl Fn() -> F + Sync,
 ) -> Value {
     let w = rect.width as usize;
     let mut rgba = vec![0.0f32; rect.pixels() * 4];
@@ -312,6 +313,7 @@ pub(crate) fn colour_image(
             par::min_rows(w),
             threads,
             |first, rows| {
+                let mut at = paint();
                 for (r, row) in rows.chunks_exact_mut(w * 4).enumerate() {
                     let y = rect.y as f64 + (first + r) as f64 + 0.5;
                     for (i, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
