@@ -124,6 +124,32 @@ The complete field list, units, refusals and examples are in
 [formats](engine/formats.md), [enhance/models](engine/enhance-ai.md),
 [graph](engine/graph.md)).
 
+## More frames, and the first answer sooner
+
+- **Two frames in flight.** A `GpuSession` and a `RenderCache` are shared by
+  threads, so a host can render frame N + 1 on a second thread while the device
+  works on frame N and the screen shows frame N − 1. The processor and the device
+  then work at once: on an RTX 5060 scenes of 100 to 1,000 sprites come 1.5 to 1.9
+  times as often, each 5 to 25 % later than alone (99 in 100: up to 80 % later).
+  A third frame gains little and answers later still. Use it for
+  playback and for scenes near their budget; while a hand draws, one frame at a
+  time answers soonest. The samples are those of a frame made alone.
+- **One graph, not copied.** Keep one `Arc<Graph>`, edit it with
+  `edit_graph(Arc::make_mut(&mut graph), &edits)`, and hand each render a clone of
+  the `Arc`.
+- **What the hand is at, first.** `roi` renders a rectangle exactly as the full
+  render has it: ask for the part under the pointer, then the rest, and cancel the
+  rest by its `CancelToken` when the next input comes. Ask for a few large parts:
+  each render has its own fixed cost. Where the whole frame is too slow even so,
+  render at a smaller `scale` while the hand moves, and at 1/1 when it stops.
+- **Ahead of time.** A render fills the caller's `RenderCache`, so while nothing
+  moves, render the next frame of a timeline or the next screen of a page into it
+  on a spare thread and drop the result; asked for again, it comes from there while
+  the cache has room.
+- **Many small things in one node.** `Sprites` and `Boxes` draw thousands of
+  pictures and of rounded boxes as one node each; thousands of nodes cost the
+  processor more than they cost the device.
+
 ## Keeping the GPU's compiled kernels
 
 A first launch on a driver with no shader cache of its own compiles for a while.

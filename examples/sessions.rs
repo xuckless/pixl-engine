@@ -97,10 +97,10 @@ use pixl_engine::pixl_audio::{
     TempoChange, TempoMap, Unit,
 };
 use pixl_engine::{
-    Between, Clip, ClipSource, ColourSpaceRef, Comp, CompLibrary, Dab, Dither, Document, FontData,
-    FontFormat, FrameRate, FrameSource, GamutMap, GpuAdapter, GpuBackend, GpuSession, GpuSpec,
-    Image, Param, PixlError, Rational, RenderingIntent, Resampler, Speed, Threads, Time, Timeline,
-    Transition, TransitionKind, VideoTrack,
+    Between, CancelToken, Clip, ClipSource, ColourSpaceRef, Comp, CompLibrary, Dab, Dither,
+    Document, FontData, FontFormat, FrameRate, FrameSource, GamutMap, GpuAdapter, GpuBackend,
+    GpuSession, GpuSpec, Image, Param, PixlError, Rational, RenderingIntent, Resampler, Speed,
+    Threads, Time, Timeline, Transition, TransitionKind, VideoTrack,
 };
 use serde::Serialize;
 use serde_json::{Value as Json, json};
@@ -518,6 +518,7 @@ impl Bench {
             cpu_nodes: Vec::new(),
             fast: Vec::new(),
             roi: None,
+            cancel: None,
         }
     }
 }
@@ -539,6 +540,8 @@ struct Host {
     fast: Vec<FastPath>,
     /// What an edited graph is seen through; `None` for all of it.
     roi: Option<Rect>,
+    /// What stops its renders.
+    cancel: Option<Arc<CancelToken>>,
 }
 
 impl Host {
@@ -573,7 +576,7 @@ impl Host {
                 placement,
                 threads: Threads::Scoped(self.threads),
                 limits: None,
-                cancel: None,
+                cancel: self.cancel.clone(),
                 cache: Some(self.cache.clone()),
                 resources: self.resources.clone(),
             });
@@ -2008,8 +2011,7 @@ fn vector_live(b: &mut Bench) -> Res<()> {
 
 /// 24 MP fitted to the screen, healed, twelve grade ops of which two are
 /// masked groups, and the exposure slider moving.
-fn photo_frames(mut host: Host, scale: Rational) -> Res<Ready> {
-    host.scale = scale;
+fn photo_graph() -> Res<(Graph, Change)> {
     let [(_, primary, ..), _] = sliders();
     let band = json!({"hue": 5.0, "saturation": 0.1, "luminance": 0.05});
     let bands = json!({"HslBands": {"red": band, "orange": band, "yellow": band, "green": band,
@@ -2048,6 +2050,12 @@ fn photo_frames(mut host: Host, scale: Rational) -> Res<Ready> {
         -0.5,
         0.02,
     );
+    Ok((graph, change))
+}
+
+fn photo_frames(mut host: Host, scale: Rational) -> Res<Ready> {
+    host.scale = scale;
+    let (graph, change) = photo_graph()?;
     frames(host, graph, change)
 }
 
@@ -2068,6 +2076,151 @@ fn photo_live(b: &mut Bench) -> Res<()> {
                 move || photo_frames(host, scale),
             );
         }
+    }
+    Ok(())
+}
+
+// ── The first answer ─────────────────────────────────────────────────────────
+
+/// The photo above, as a host asks for it when the whole comes too late.
+enum Asked {
+    /// Its parts, one render each.
+    Parts(&'static [Rect]),
+    /// The whole, given up this long after it was begun.
+    Dropped(Duration),
+}
+
+const fn part(x: i64, y: i64, width: u32, height: u32) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+const ASKED: [(&str, Asked); 3] = [
+    (
+        "512x512 under the pointer",
+        Asked::Parts(&[part(824, 464, 512, 512)]),
+    ),
+    (
+        "in four parts",
+        Asked::Parts(&[
+            part(0, 0, 1080, 720),
+            part(1080, 0, 1080, 720),
+            part(0, 720, 1080, 720),
+            part(1080, 720, 1080, 720),
+        ]),
+    ),
+    (
+        "dropped after 5 ms",
+        Asked::Dropped(Duration::from_millis(5)),
+    ),
+];
+
+fn asked_frames(mut host: Host, asked: &'static Asked) -> Res<Ready> {
+    let (graph, change) = photo_graph()?;
+    let Change::Edits(edits) = change else {
+        return Err(PixlError::invalid("photo", "its slider is no edit"));
+    };
+    let mut graph = host.held(graph);
+    // Both halves of the chain kept before the first is asked for.
+    host.frame(&graph, Time::ZERO, None)?;
+    let cache = host.cache.clone();
+    let step: Step = Box::new(move |i| {
+        edit_graph(Arc::make_mut(&mut graph), &edits(i))?;
+        match asked {
+            Asked::Parts(parts) => {
+                let mut reports = Vec::new();
+                for part in *parts {
+                    reports.extend(host.frame(&graph, Time::ZERO, Some(*part))?);
+                }
+                Ok(reports)
+            }
+            Asked::Dropped(after) => {
+                let token = CancelToken::new();
+                host.cancel = Some(token.clone());
+                let done = std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        std::thread::sleep(*after);
+                        token.cancel();
+                    });
+                    host.frame(&graph, Time::ZERO, None)
+                });
+                match done {
+                    Err(PixlError::Cancelled { .. }) => Ok(Vec::new()),
+                    other => other,
+                }
+            }
+        }
+    });
+    Ok(Ready {
+        step,
+        cache: Some(cache),
+        heard: None,
+    })
+}
+
+/// How many frames a host has made ahead of the playhead.
+const AHEAD: usize = 4;
+
+/// A comp's frames asked for again after a host made them while it was idle.
+fn ahead_frames(mut host: Host) -> Res<Ready> {
+    let graph = host.held(comp()?);
+    let out = ["out".to_string()];
+    let left: &[String] = match host.mode {
+        Mode::Gpu => &out,
+        Mode::Cpu | Mode::Read | Mode::Bytes => &[],
+    };
+    let at = |i: usize| Time {
+        ticks: (i % AHEAD) as i64,
+        timescale: FPS,
+    };
+    for i in 0..AHEAD {
+        host.render(&graph, &out, at(i), None, left)?;
+    }
+    let (cache, left) = (host.cache.clone(), left.to_vec());
+    let step: Step = Box::new(move |i| {
+        let nodes = host.render(&graph, &out, at(i), None, &left)?.nodes;
+        match nodes.iter().all(|n| n.cache_hit) {
+            true => Ok(nodes),
+            false => Err(PixlError::invalid(
+                "ahead",
+                "a frame made ahead was made again",
+            )),
+        }
+    });
+    Ok(Ready {
+        step,
+        cache: Some(cache),
+        heard: None,
+    })
+}
+
+fn first_answer(b: &mut Bench) -> Res<()> {
+    let res = with_pictures(resources()?, PHOTO[0], PHOTO[1]);
+    for (name, asked) in &ASKED {
+        for &mode in b.modes {
+            let host = b.host(mode, CACHE, res.clone());
+            b.row(
+                "first_answer",
+                format!("24 MP, slider, {name}"),
+                mode,
+                REALTIME,
+                move || asked_frames(host, asked),
+            );
+        }
+    }
+    for &mode in b.modes {
+        let host = b.host(mode, CACHE, resources()?);
+        b.row(
+            "first_answer",
+            "ten layers 3840x2160, made ahead".into(),
+            mode,
+            playback(UHD),
+            move || ahead_frames(host),
+        );
     }
     Ok(())
 }
@@ -2652,7 +2805,7 @@ fn catalogue(b: &mut Bench) -> Res<()> {
 
 type Session = fn(&mut Bench) -> Res<()>;
 
-const SESSIONS: [(&str, Session); 34] = [
+const SESSIONS: [(&str, Session); 35] = [
     ("raw_drag", raw_drag),
     ("brush", brush),
     ("comp_4k", comp_4k),
@@ -2662,6 +2815,7 @@ const SESSIONS: [(&str, Session); 34] = [
     ("game_3d", game_3d),
     ("vector_live", vector_live),
     ("photo_live", photo_live),
+    ("first_answer", first_answer),
     ("dj", dj),
     ("mix", mix),
     ("catalogue", catalogue),

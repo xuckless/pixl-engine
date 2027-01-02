@@ -9526,3 +9526,46 @@ fn a_display_write_is_premultiplied_and_lies_at_its_place() {
         }
     }
 }
+
+/// Frames rendered side by side on one session and one cache, each thread an
+/// edit ahead of the other, are the frames made alone, bit for bit: what a
+/// host that shows one frame while it makes the next relies on.
+#[test]
+fn frames_in_flight_are_the_frames_made_alone() {
+    let Some(s) = open() else { return };
+    let drawn = |k: usize, cache: Option<Arc<RenderCache>>| {
+        let (mut req, _) = paths_request(&s, false);
+        let edit = pixl_engine::graph::Edit::SetParam {
+            uid: Uid(3),
+            path: "/start".into(),
+            value: serde_json::json!([2.0 * k as f64, 3.0]),
+        };
+        pixl_engine::graph::edit_graph(Arc::make_mut(&mut req.graph), &[edit]).expect("applies");
+        req.cache = cache;
+        let report = pixl_engine::graph::render(req).expect("renders");
+        let Value::Image(image) = &report.outputs[0].1 else {
+            panic!("a picture");
+        };
+        let Pixels::Cpu(rgb) = &image.rgb else {
+            panic!("read back");
+        };
+        rgb.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    };
+    const FRAMES: usize = 24;
+    let alone: Vec<_> = (0..FRAMES).map(|k| drawn(k, None)).collect();
+    assert!(
+        alone.windows(2).all(|w| w[0] != w[1]),
+        "every frame differs"
+    );
+    let cache = RenderCache::new(64 << 20);
+    let (alone, cache, drawn) = (&alone, &cache, &drawn);
+    std::thread::scope(|scope| {
+        for lane in 0..3 {
+            scope.spawn(move || {
+                for k in (lane..FRAMES).step_by(3) {
+                    assert!(drawn(k, Some(cache.clone())) == alone[k], "frame {k}");
+                }
+            });
+        }
+    });
+}
