@@ -2774,7 +2774,9 @@ pub(crate) fn fill_field(p: [f64; 2], flats: &[Flat], rule: FillRule, inverted: 
             continue;
         }
         let signed = if inside { -dmin } else { dmin };
-        acc = flats[comp.start].op.fold(acc, (0.5 - signed).clamp(0.0, 1.0));
+        acc = flats[comp.start]
+            .op
+            .fold(acc, (0.5 - signed).clamp(0.0, 1.0));
     }
     let cov = if inverted { 1.0 - acc } else { acc };
     cov.clamp(0.0, 1.0) as f32

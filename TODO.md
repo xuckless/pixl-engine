@@ -420,7 +420,7 @@ one that gains under a fifth is not built.
 | P20 | The CPU | Same bits at any thread count | Sums shared as they fall, wider SIMD | Last bits differ between machines |
 
 Order: P5 and P8 are done; P1, P7 and P9 were measured and are not built. P2 is a render's
-`scale` and meets the bar for photos. Left: P6, after the exact edge area; P18, P13.
+`scale` and meets the bar for photos. Left: P6, P18, P13.
 
 ### What is still missing
 
@@ -428,28 +428,25 @@ After [Fast enough](#fast-enough), not before it (the owner, 2026-12-31). What A
 Effects, Acrobat and Photoshop have that PIXL does not, read in the code 2026-12-31 and
 not tried one by one:
 
-- **Small text and hairlines are not true to weight.** A shape's edge is smoothed by its
-  distance to the pixel's centre, which is right for a straight edge alone in its pixel, and
-  wrong where two edges share one: a stem half a pixel wide covers 0.5 or 0.75 as it lies.
-  A browser and a document viewer need the area covered, worked out exactly, on both
-  devices; it changes every shape's edge a little. Neither hinting nor colour sub-pixel
-  (LCD) text is there.
-  In its turn (the owner, 2027-01-01), but before fast path P6, which would otherwise be
-  measured against edges that are about to move. The tile lists stay as they are.
+**Built 2027-01-02:** the area of the pixel covered, for every fill and stroke on both
+devices; one HDR master for timelines, comps and scenes; 3D in a comp (lights, shadows, models,
+extruded text, moving and switched cameras); PDF passwords, layers, annotations, form values, named
+character maps and stated fonts; every SVG filter primitive; PSD at 16 and 32 bits, CMYK, Lab,
+vector masks, fill opacity, Blend If, knockout, fill layers and layer effects. Left of them:
+
+- **Text:** neither hinting nor colour sub-pixel (LCD) text. Coverage averages the winding before the
+  fill rule, so an outline that crosses itself inside one pixel is a little off there.
 - **3D edges** are smoothed by 1, 4 or up to 64 samples a pixel, each shaded: good, and dear. No
   cheaper kind is there (P9).
-- *One HDR master for video, comps and 3D:* `convert` lowers the whole master (look,
-  ceiling, display tone map, gamut step) for a photo; a timeline, a comp or a scene
-  uses the same nodes only where the host adds them. Missing: that lowering, with one
-  peak for a clip or a scene instead of one a frame, and a pass that measures it.
-- *3D in a comp:* light layers, shadows and materials on layers; a model or extruded
-  text as a layer; a camera that moves, turns or blurs by depth, or several of them;
-  depth and tilt that change over time; layers that cut through one another.
-- *PDF:* encrypted files, annotations and forms, layers switched on and off, fonts the
-  file does not carry, named CJK character maps.
-- *SVG:* filters and `foreignObject`.
-- *PSD:* 16-bit and CMYK files, layer effects, vector masks, fill opacity, Blend If;
-  text and smart objects arrive as pixels.
+- *HDR master:* no gain-map pair from a graph; over C no call for `measure_light`.
+- *PDF:* certificate (public-key) encryption, XFA forms, a layer's `/AS` and `/Configs`,
+  `NoRotate`, vertical forms of a stated font's letters.
+- *SVG:* `foreignObject` is refused, listed by its name: it holds HTML. A filter under a rotation or
+  a shear, an `feImage` of an element, `FillPaint` and `StrokePaint` are listed too; `SvgFilter` has no
+  kernel.
+- *PSD:* satin, an inner shadow's offset, effects, fill and knockout on a group; text and smart
+  objects arrive as pixels. `convert`'s flat decode of a PSD with no merged picture says nothing of
+  the vector masks, effects, fill opacity and Blend If it leaves out.
 - Nothing writes a PDF, an SVG or a PSD yet (vector export is M4).
 
 - *Under a user interface* (the owner, 2027-01-01). To draw an app's interface, and not
@@ -470,16 +467,13 @@ not tried one by one:
 
 ### Inside another app's window
 
-So that an app can put a picture on screen without copying it:
+**Built 2027-01-02**, on `wgpu` 31: `GpuSession::on_device`, `on_metal` and `on_vulkan`;
+`GpuTexture::of_wgpu` and `write_at` with a display's own primaries, alpha premultiplied;
+`graph::changed_rect`; over C `pixl_gpu_from_metal`, `pixl_gpu_from_vulkan` and a frame source that says
+what its frames are. `examples/window.rs` renders on a device it was handed.
 
-1. `wgpu` 31.
-2. A `GpuSession` on a device the host already owns.
-3. A finished picture in the display's own primaries, alpha premultiplied.
-4. Only the rectangle that changed is drawn and shown.
-5. Over C, a frame source that says what its frames are, as `FrameProvider::describes`
-   does in Rust: without it a clip under an opaque one is still decoded.
-
-*Done when* an example in this repository renders on a device it was handed.
+Left: a PQ or HLG display write; over C the display write and the changed rectangle; `on_vulkan` run
+against a real host's device (its refusals and Metal's twin are tested, its own path is compiled).
 
 ### Wrappers
 
@@ -528,15 +522,20 @@ request with its own test.
 
 | Area | Gap |
 |---|---|
-| Measuring | Statistics weighted by a mask. A report that names which nodes made a region inexact |
-| Sharpness | Focus, motion blur and look-alike measures, for culling: they went with the old file calls |
-| Animation | Insert or move a key keeping the curve; automatic handles; a path as a motion curve. Today the host does this and sends the whole curve |
-| Time | Reading a timecode back; equal-power fades |
-| Merging | HDR merge and focus stack say how much of each frame they used |
-| Frames | Camera log curves by name (Apple Log, S-Log3, V-Log, LogC). Planar RGB; Y410, `r210`; interlaced fields |
-| Camera colour | A per-camera accuracy table |
-- An empty line of laid text says its text begins after its line break, not at it
-  (`text/layout.rs`, `LaidLine::text`), so a caret placed by it is one letter late.
+| Frames | Interlaced 4:2:0 |
+| Animation | A Bezier key put where a half would need a handle past its range is refused |
+| Time | Equal-power fades of one clip may not overlap |
+| Culling | Blur and look-alike measures are tried on made pictures only, not yet on photographs |
+
+Found by the audit of 2027-01-02 and left, each with its reason:
+
+- Optical flow is worked out again for each in-between frame of one pair, and for a stabiliser's whole
+  window every frame: it wants a place in the render cache.
+- A program of sound remakes every clip when it is compiled again, a stretched one too.
+- A graph copied for an edit copies every node's names and edges.
+- Pattern tiles and paint tips are decoded each time their node runs.
+- The CPU runs a group's graph with no cache; the GPU lays groups out flat.
+- A masked group of grades runs over the whole canvas on the GPU; the CPU crops to the mask.
 
 ## Never
 

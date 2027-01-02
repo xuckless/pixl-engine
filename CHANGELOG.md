@@ -35,6 +35,29 @@
   an op that reads at its own time, `Op::reaches` fills a list it is given, and
   `PlanCx::inputs` is a slice.
 * **`Resources::empty()`**: resources with nothing under any key.
+* **Edges are the area covered.** A fill's or a stroke's coverage is the area of the pixel inside
+  it, on the CPU and the GPU: hairlines and small text keep their weight wherever they lie, and an
+  edge is one output pixel soft at any zoom. Edges on diagonals and curves move a little.
+* **Into an app's own window:** a `GpuSession` on the host's own device (`on_device`, `on_metal`,
+  `on_vulkan`), a picture written into its texture in the display's primaries, and `changed_rect`, the
+  part that differs from the last frame.
+* **One HDR master for everything:** `graph_with_master` takes a timeline, a comp or a scene through
+  the look, ceiling, tone map and gamut step a photo takes, with one stated peak a clip;
+  `measure_light` finds it (MaxCLL, MaxFALL).
+* **3D in a comp:** lights, models and extruded text as layers, shadows, depth and tilt over time,
+  cameras that move, turn, blur by depth and take over from one another. `SceneShadow` says what a
+  node casts and receives.
+* **PDF in:** encrypted files with a stated password, layers switched as stated, annotations and form
+  fields drawn and reported, named character maps and fonts the caller gives.
+* **SVG in:** `filter`, every Filter Effects 1 primitive and the CSS functions.
+* **PSD in:** 16 and 32 bits, CMYK, Lab, vector masks, density and feather, fill opacity, Blend If,
+  knockout, fill layers and layer effects.
+* **Frames:** the cameras' log curves by name (Apple Log, S-Log3, V-Log, LogC3, LogC4, Canon Log 3),
+  planar RGB, Y410, `r210`, interlaced fields.
+* **Animation and sound:** keys put in, moved and taken out with the curve kept, automatic handles, a
+  path that drives any parameter, a timecode read back, equal-power fades.
+* **Measures:** statistics weighted by a mask, focus, motion blur and look-alikes, how much of each
+  frame a merge used, and which nodes made a region inexact.
 * **An example for every port** that runs: a decoder, an encoder, an effect, a model
   and a generative model. `examples/sessions.rs` times an app's work: frames a
   second and response time.
@@ -45,6 +68,12 @@
   graphics card's own edges, and a frame of it takes up to a quarter less time.
 
 ### Faster: the same picture
+
+* **On the CPU:** layers, blurs, warps, liquify, video frames, optical flow, scenes' textures, shadow
+  maps and reflection trees, groups and edits no longer copy or work out again what they have. Found
+  by reading the whole engine for a faster way that only some callers took.
+* **On the GPU:** glows and plane blurs read their weights from a table, a resize works each weight
+  once, and a parsed `.cube` table is kept between renders.
 
 * **3D scenes:** the device makes a view's tile entries itself, so the host prepares a
   frame of many triangles in less time.
@@ -154,6 +183,10 @@
 
 ### Changed: a picture may differ
 
+* A region of a picture under an `Adjustment` with Dehaze or Denoise is the full render's cut; the op
+  measured the region alone.
+* On the GPU, glows, mask edges and plane blurs use the CPU's own weights: nearer it, in the last
+  bits.
 * A vector layer in an auto layout hugs its shape, not its canvas.
 * A closed stroke with a width profile covers what any part of its path reaches with
   its own width, as an open one does: no seam where two sides are as near.
@@ -167,6 +200,16 @@
 
 ### Breaking
 
+* `wgpu` is 31, and re-exported as `pixl_engine::wgpu`.
+* A `PdfImportRequest` states `password`, `layers`, `annotations`, `cmaps` and `fonts`.
+* A `MemoryFrame` states `fields` (`Progressive` for a whole frame), in C's frame source too.
+* `graph_from_timeline_with` takes a `master`, and `CompOptions` states `master`, `cuts` and
+  `shadows`; a `Camera` states its rotation, lens and animation and is no longer `Copy`.
+* An audio clip states `fade_shape`, `Runtime::swap` takes one, and a drop-frame timecode is
+  written with `;`.
+* `GpuTextureSpec::sample` is a `GpuTexel`, which has the displays' 8-bit orders too.
+* `SceneExtrude` states `flatness`.
+* `EnvelopeState::next` takes the envelope's `steps`, `Svf::next` its `gain`.
 * `GpuTarget` has one more field, `fast`: empty for the exact picture. In the C interface a
   render's `placement` is `{"Gpu": {"fast": [], "device_outputs": []}}` in place of `"Gpu"`,
   and `PerNode` has the same two fields. `device_outputs` names kept outputs that stay on

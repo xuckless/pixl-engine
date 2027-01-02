@@ -109,7 +109,9 @@ impl Grid {
         let per = per_canvas[0].max(per_canvas[1]);
         let side = 2f64.powi((f64::from(TILE) / per).log2().round() as i32);
         let least = per_canvas[0].min(per_canvas[1]);
-        let pixel = 2f64.powi((1.0 / least).log2().ceil() as i32).max(side / 8.0);
+        let pixel = 2f64
+            .powi((1.0 / least).log2().ceil() as i32)
+            .max(side / 8.0);
         let tile = |v: f64| (v / side).floor();
         // The first and last tiles of the pixel centres asked.
         let asked = [
@@ -1130,7 +1132,9 @@ impl<'a> Stroke<'a> {
             let body = ends
                 .iter()
                 .filter(|(here, cap, ..)| *here && *cap == LineCap::Butt)
-                .fold(at(across), |c, (_, _, past, _)| c.min(ramp(*past, self.side)));
+                .fold(at(across), |c, (_, _, past, _)| {
+                    c.min(ramp(*past, self.side))
+                });
             for (here, cap, past, end) in ends {
                 if here && past > 0.0 {
                     m = m.max(match cap {
@@ -1728,7 +1732,10 @@ mod tests {
                 let (i, j) = (k as u32 % 8, k as u32 / 8);
                 let want = overlap(i, x0, x1) * overlap(j, y0, y1);
                 let got = f64::from(fill.coverage(p));
-                assert!((got - want).abs() < 1e-6, "{per} ({i}, {j}): {got} != {want}");
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "{per} ({i}, {j}): {got} != {want}"
+                );
             }
         }
     }
