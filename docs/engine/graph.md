@@ -785,6 +785,7 @@ are the one keyframe conversion.
 | `MaskStabilise`, `MaskTransport` | frames (+masks/mask) → Plane | window + flow params (`flow_block` 1..=256, `search` 0..=256) | Whole |
 | `AlphaToPlane`, `LumaToPlane`, `Matrix4` | Image → Plane; → Transform | none; `matrix` | rect |
 | `BlendRange` | Image → Plane | `space`, `weights`, `range`: Photoshop's Blend If for one channel of a picture; a clear pixel shows in full | rect |
+| `Boxes` | Image `under` (optional) → Image | `width`, `height`, `boxes`: rounded boxes, borders and drop shadows by formula (below) | rect |
 | `SetAlpha` | Image (+ `plane`) → Image | none: the plane as the picture's alpha, or opaque without one | rect |
 | `Mix` | Image `under`, Image `over` (+ `mask`) → Image | `opacity`: `under` moved toward `over` by `w = opacity × mask`, colour and alpha, premultiplied | rect |
 | `AudioSource` | → Audio | `key`, `window` | block `[at, at+span.duration)` |
@@ -800,6 +801,34 @@ canvas pixels. It computes on premultiplied RGBA with sRGB primaries held to
 `0..=1`, so nothing past sRGB's range passes through it. It reads and makes its
 whole region (extent and reach), so a region render is the full render cut.
 Region pixels × steps at most 2²⁹. It is the CPU's: no GPU kernel.
+
+`Boxes` draws `boxes` in order on a `width` × `height` canvas, over `under` cut
+to it (clear without one). A box is `rect` (`[x, y, width, height]`), `radii`
+(top left, then clockwise; overlapping ones shrink together, CSS Backgrounds
+5.5) and any of `fill`, `border` (`widths` top then clockwise, `colour`) and
+`shadow` (`offset`, `sigma`, `spread`, `colour`). Each box lays its shadow
+(outside the box only), fill and border, Normal. Colours are working linear with
+straight alpha, the picture SDR display-referred: a scene-referred or grey
+`under` is refused by `inputs`. Lengths follow the render's scale.
+
+The numbers are formulas, part of what the node is:
+
+- coverage is the exact area of the pixel's square inside the rounded box (a
+  product of spans, less each corner's part past its quarter ellipse); a border
+  is the outer box's less the inner's, whose radii are the outer's less the
+  widths beside the corner, so ellipses where they differ;
+- a shadow is the box offset and grown by `spread` (radii as CSS `box-shadow`
+  grows them) under a Gaussian of `sigma` (`0..=1000`) at the pixel's centre:
+  the product of two error-function differences where no corner reaches, and
+  the top and bottom corner rows each summed in 8 strips (Evan Wallace's
+  method), cut to `centre ± 4σ`; the error function is Numerical Recipes'
+  `erfcc`; it is not drawn past its box grown by `4σ`, and at `sigma` 0 it is
+  that box's coverage.
+
+The CPU bins boxes to bands of 32 rows and visits only each box's own pixels.
+The GPU lays every 32 × 32 tile of the output from one table (`tpl_tiles.wgsl`),
+in f32, held to `Warp`'s bar. A render whose boxes touch more than 2²⁴ tiles
+between them is refused by `boxes`.
 
 `Glow` and `LightRays` screen their light over linear samples: `1 − (1 − x)(1 − y)`
 while neither passes 1 and `max(x, y)` above it, so a highlight is never

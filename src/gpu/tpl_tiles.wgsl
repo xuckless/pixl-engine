@@ -1,5 +1,5 @@
 // A run of layers laid on the output in one dispatch, the entry point the
-// stamps and the paths share: records laid in the run's order, the pixel's
+// stamps, the paths and `Boxes` share: records laid in the run's order, the pixel's
 // running colour held in a register in place of the output. The template before
 // it gives `head_at()`, `RECORD_WORDS`, `lay_record(r, below, x, y)` and
 // `start_at(i, x, y)`, the colour and alpha the run starts from.

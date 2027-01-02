@@ -12,7 +12,7 @@
 //! `mask_paint`, `layer_move`, `layer_opacity`, `layer_blend`, `liquify`,
 //! `heal_brush`, `clone_brush`, `smudge`, `type_text`, `scene_build`,
 //! `comp_3d`, `pdf_open`, `pdf_view`, `svg_open`, `svg_view`, `psd_open`,
-//! `text_page`; none named is all of them. `--device` is `both` in a `gpu`
+//! `text_page`, `boxes`; none named is all of them. `--device` is `both` in a `gpu`
 //! build and `cpu` otherwise. `raw_drag` reads `tests/raws/`
 //! (`sh tests/raws/fetch.sh`).
 //!
@@ -2595,7 +2595,7 @@ fn catalogue(b: &mut Bench) -> Res<()> {
 
 type Session = fn(&mut Bench) -> Res<()>;
 
-const SESSIONS: [(&str, Session); 33] = [
+const SESSIONS: [(&str, Session); 34] = [
     ("raw_drag", raw_drag),
     ("brush", brush),
     ("comp_4k", comp_4k),
@@ -2629,6 +2629,7 @@ const SESSIONS: [(&str, Session); 33] = [
     ("svg_view", pages::svg_view),
     ("psd_open", pages::psd_open),
     ("text_page", pages::text_page),
+    ("boxes", pages::boxes),
 ];
 
 /// When the GPU's kernels are compiled: all before the first session, on a

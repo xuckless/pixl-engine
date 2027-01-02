@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use super::exec::Resident;
 use super::spec::{
-    BACKDROP_MIX, Build, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST,
+    BACKDROP_MIX, BOXES, Build, COMPOSITE, CORNER_PIN, CUT, DISPLACEMENT, FEATHER, FRAME_INGEST,
     FRAME_PACK, FRAME_UNPACK, FRAMING, GAUSSIAN, LIQUIFY, MASK_GRADIENT, MESH_WARP, OpSpec,
     PATH_SHAPE_WORDS, PLACE, PLANE_ALGEBRA, PLANE_OFFSET, POLYGON, Pack, ParityClass, RAMP,
     RESAMPLE, SET_ALPHA, SOLID, STAMPS, Sampler, TILE_IMAGE, TO_PLANE, TURN, VECTOR, WARP_GRID,
@@ -847,6 +847,43 @@ pub(crate) fn solid(
         },
         step(&SOLID, Buf::Output, [None, None, None], fields)?,
     ))
+}
+
+pub(crate) fn boxes(
+    n: &crate::graph::nodes::boxes::Boxes,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    let under = cx.input(0).map(|_| cx.image(0)).transpose()?;
+    if under.is_some_and(|u| u.2 != 3) {
+        return Err(PixlError::invalid(
+            "inputs",
+            "the picture under the boxes is grey; give an RGB one",
+        ));
+    }
+    let colour = crate::graph::nodes::composite::joined_colour(
+        under.map(|u| u.4),
+        crate::graph::nodes::document::DOCUMENT_COLOUR,
+    )?;
+    let table = n.table(cx.out)?;
+    // The table's second word counts the tiles, each 32 × 32 threads.
+    let threads = table[1] as usize * 1024;
+    let layout = Layout::Image {
+        channels: 3,
+        alpha: true,
+        colour,
+        basis: Basis::WORKING,
+    };
+    let lay = over(
+        threads,
+        &BOXES,
+        Buf::Output,
+        [under.map(|u| Buf::Input(u.0)), None, None],
+        BOXES.pack().bits("table", &table),
+    )?;
+    Ok(GpuKernel::Work(GpuWork {
+        steps: vec![lay],
+        ..GpuWork::of(layout)
+    }))
 }
 
 pub(crate) fn crop(

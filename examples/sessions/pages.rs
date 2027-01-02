@@ -11,6 +11,7 @@ use pixl_engine::graph::lower::pdf::{
     DeviceCmyk, PageBox, PageSelection, PdfAnnotations, PdfImportRequest, PdfLayers, PdfOverprint,
     graph_from_pdf,
 };
+use pixl_engine::graph::nodes::boxes::{Border, BoxShape, Boxes, Shadow};
 use pixl_engine::graph::nodes::pipeline::SourceColour;
 use pixl_engine::{
     Resampler, Source, SvgFontFamily, SvgFonts, SvgImportRequest, SvgSlant, SvgWeightAxis,
@@ -580,6 +581,86 @@ pub(super) fn text_page(b: &mut Bench) -> Res<()> {
                 frames(host, graph, Change::View(scrolled))
             },
         );
+    }
+    Ok(())
+}
+
+// ── 2,000 boxes ──────────────────────────────────────────────────────────────
+
+/// A page of cards as a web page draws them: 40 across and 50 down, each
+/// rounded, with a border and a shadow; `hovered` is lit and casts further.
+fn cards(hovered: usize) -> Node {
+    let boxes = (0..2000)
+        .map(|k| {
+            let lit = k == hovered;
+            BoxShape {
+                rect: [
+                    8.0 + 64.0 * (k % 40) as f64,
+                    8.0 + 72.0 * (k / 40) as f64,
+                    56.0,
+                    60.0,
+                ],
+                radii: [8.0; 4],
+                fill: Some(match lit {
+                    true => [0.9, 0.93, 1.0, 1.0],
+                    false => [0.8, 0.8, 0.82, 1.0],
+                }),
+                border: Some(Border {
+                    widths: [1.0; 4],
+                    colour: [0.2, 0.22, 0.3, 1.0],
+                }),
+                shadow: Some(Shadow {
+                    offset: [0.0, 2.0],
+                    sigma: if lit { 6.0 } else { 2.0 },
+                    spread: 0.0,
+                    colour: [0.0, 0.0, 0.0, 0.35],
+                }),
+            }
+        })
+        .collect();
+    Node {
+        uid: Uid(FIRST.into()),
+        name: "cards".into(),
+        kind: NodeKind::Boxes(Boxes {
+            width: SCREEN[0],
+            height: SCROLL_HEIGHT,
+            boxes,
+        })
+        .into(),
+        curves: Vec::new(),
+        inputs: Vec::new(),
+    }
+}
+
+pub(super) fn boxes(b: &mut Bench) -> Res<()> {
+    let hover: fn(usize) -> Change = |_| {
+        Change::Edits(Arc::new(|i| {
+            // A card of the first screen, another each frame.
+            vec![Edit::ReplaceNode {
+                uid: Uid(FIRST.into()),
+                node: cards((i * 41) % 800),
+            }]
+        }))
+    };
+    let rows: [(&str, fn(usize) -> Change); 2] = [
+        ("2,000 boxes, one hovered", hover),
+        ("2,000 boxes, scrolled", |_| Change::View(scrolled)),
+    ];
+    for (name, change) in rows {
+        for &mode in b.modes {
+            let mut host = b.host(mode, CACHE, resources()?);
+            host.roi = Some(Rect::new(0, 0, SCREEN[0], SCREEN[1]));
+            b.row("boxes", name.into(), mode, budgeted(HZ120), move || {
+                let graph = Graph {
+                    nodes: vec![cards(0)],
+                    outputs: vec![Output {
+                        name: "out".into(),
+                        from: Uid(FIRST.into()),
+                    }],
+                };
+                frames(host, graph, change(0))
+            });
+        }
     }
     Ok(())
 }

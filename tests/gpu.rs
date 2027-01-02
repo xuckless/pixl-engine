@@ -635,6 +635,27 @@ fn case_exact_time_doc() -> Vec<(String, Graph)> {
     let mut add = |name: &str, nodes: Vec<Node>, out: u64| {
         cases.push((name.to_string(), graph(nodes, out)));
     };
+    // A box with every layer, unequal borders and ellipse inner corners; a
+    // sharp one with a shadow of sigma 0 past the frame's edge.
+    let boxes: NodeKind = serde_json::from_value(serde_json::json!({"Boxes": {
+        "width": W, "height": H, "boxes": [
+            {"rect": [1.3, 0.7, 9.4, 8.2], "radii": [4.0, 2.5, 5.0, 0.0],
+             "fill": [0.8, 0.3, 0.1, 0.7],
+             "border": {"widths": [1.5, 0.5, 2.0, 1.0], "colour": [0.1, 0.2, 0.9, 0.9]},
+             "shadow": {"offset": [1.5, 2.0], "sigma": 1.25, "spread": 0.5,
+                        "colour": [0.0, 0.0, 0.0, 0.6]}},
+            {"rect": [9.5, 5.25, 12.0, 4.0], "radii": [0.0, 0.0, 0.0, 0.0],
+             "fill": [0.2, 0.9, 0.4, 0.5], "border": null,
+             "shadow": {"offset": [-2.0, 1.0], "sigma": 0.0, "spread": 0.0,
+                        "colour": [0.5, 0.0, 0.5, 1.0]}}
+        ]}}))
+    .expect("a Boxes payload");
+    add("boxes", vec![node(1, boxes.clone(), &[])], 1);
+    add(
+        "boxes_over",
+        vec![gradient_node(1), node(2, boxes, &[("under", 1)])],
+        2,
+    );
     add(
         "solid",
         vec![solid_node(1, [0.2, 0.45, 0.7], 1.0, sdr())],

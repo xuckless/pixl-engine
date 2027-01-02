@@ -236,6 +236,9 @@ pub enum Ink {
     Any(&'static [usize]),
     /// Inside this rectangle, in canvas pixels, which the payload states.
     Within(Rect),
+    /// Inside this rectangle, in canvas pixels, and wherever the raster input
+    /// on this port lies, if one is connected.
+    Over(usize, Rect),
     /// A composite: where `under` lies, and where `over` and the mask, if
     /// any, both do.
     Laid,
@@ -959,4 +962,5 @@ node_kinds! {
     DeepShutter(nodes::deep::deep_shutter::DeepShutter),
     DeepFlatten(nodes::deep::deep_flatten::DeepFlatten) => crate::gpu::scene::deep_flatten,
     SvgFilter(nodes::effects::svg_filter::SvgFilter),
+    Boxes(nodes::boxes::Boxes) => crate::gpu::kernels::boxes,
 }
