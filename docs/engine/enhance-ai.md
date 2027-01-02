@@ -341,7 +341,7 @@ holds the shared request types (always compiled):
   exactly seamless (`context_makes_a_neighbourhood_model_seamless`).
 - **`ModelSpace`**: `Srgb` (into sRGB `f32`; out-of-sRGB colour clipped and
   counted in `input_clipped` — 9% of the P3 fixture's samples) or
-  `PixlRgb` (below). `SourceEncoding` is gone (D17): every image a model is
+  `PixlRgb` (below). `SourceEncoding` is gone: every image a model is
   shown is linear PixlRGB, with no file encoding behind it.
 - **`ModelSpace::PixlRgb { encoding: ModelEncoding::Log { gain, peak } }`**: the working space's linear
   samples through a stated curve, for a model trained on scene-linear

@@ -343,7 +343,7 @@ value (`Camera` node, [scene.md](scene.md); no camera: the canvas frame's
 `(x, y)` is the pixel) (a plane under a 4×4 is a homography; a wire when
 that homography is the identity), `Retime { offset, speed }` (temporal reach).
 
-`PixelSource { key, colour, range, alpha }` (D9) reads a caller's decoded
+`PixelSource { key, colour, range, alpha }` reads a caller's decoded
 samples, `Resources::pixels[key]` (`CallerPixels`: `u8`, `u16`, `f16` or
 `f32`, 1–4 channels): the door for OS decoders and video frames. They carry
 no description, so the payload states it — `PixelColour::Space { space }`
