@@ -370,8 +370,7 @@ pub(crate) fn cell_grid_of(layout: &Layout) -> Option<CellGrid> {
 /// What [`run`] hands each band to, from several threads at once and in no
 /// order: `(first output row, rows, pixels, threads)`, the threads it may use
 /// for itself.
-pub(crate) type Emit<'e> =
-    dyn Fn(usize, usize, &[f32], usize) -> Result<(), PixlError> + Sync + 'e;
+pub(crate) type Emit<'e> = dyn Fn(usize, usize, &[f32], usize) -> Result<(), PixlError> + Sync + 'e;
 
 /// What [`run_in_order`] hands each band to: `(first output row, rows,
 /// pixels)`.
@@ -432,16 +431,9 @@ pub(crate) fn run_in_order(
     emit: &mut EmitInOrder<'_>,
 ) -> Result<Counts, PixlError> {
     let (bands, opposed) = prepare(plan, plan.band_rows(), threads, cancel)?;
-    let done = bands.into_iter().map(|band| {
-        run_band(
-            plan,
-            band,
-            opposed.as_ref(),
-            threads,
-            cancel,
-            &mut *emit,
-        )
-    });
+    let done = bands
+        .into_iter()
+        .map(|band| run_band(plan, band, opposed.as_ref(), threads, cancel, &mut *emit));
     total(opposed.as_ref(), done)
 }
 
@@ -550,15 +542,15 @@ fn run_band(
                 // would; the others give the sub-area's rows.
                 let (pixels, first) = match plan.rebuild {
                     Rebuild::Demosaic { to_xyz, bayer } => {
-                        let cfa = plan
-                            .cfa()
-                            .map(|c| c.shifted(area.x, area.y))
-                            .ok_or_else(|| {
-                                PixlError::decode(
-                                    crate::request::InputFormat::Raw,
-                                    "a demosaic of a frame with no colour filter array",
-                                )
-                            })?;
+                        let cfa =
+                            plan.cfa()
+                                .map(|c| c.shifted(area.x, area.y))
+                                .ok_or_else(|| {
+                                    PixlError::decode(
+                                        crate::request::InputFormat::Raw,
+                                        "a demosaic of a frame with no colour filter array",
+                                    )
+                                })?;
                         let (rgb, held) = demosaic::demosaic_rows(
                             &mosaic,
                             w,
@@ -1453,11 +1445,7 @@ impl Oriented {
             w: self.w,
             h: self.h,
             unit: self.unit,
-            lines: self
-                .data
-                .chunks_mut(line.max(1))
-                .map(Mutex::new)
-                .collect(),
+            lines: self.data.chunks_mut(line.max(1)).map(Mutex::new).collect(),
         }
     }
 }
@@ -1485,7 +1473,7 @@ impl Placing<'_> {
             Orientation::Normal | Orientation::FlipHorizontal => (y0..y0 + rows, across),
             Orientation::Rotate180 | Orientation::FlipVertical => (h - y0 - rows..h - y0, across),
             Orientation::Transpose | Orientation::Rotate270 => (all, y0..y0 + rows),
-            _ => (all, h - y0 - rows..h - y0),
+            Orientation::Rotate90 | Orientation::Transverse => (all, h - y0 - rows..h - y0),
         };
         par::map_ranges_min(
             ys.len(),
@@ -1556,10 +1544,16 @@ mod tests {
     /// Everything `run_with` emits, in the rows' order, and its counts.
     fn collect(plan: &Plan<'_, '_>, band_rows: usize, threads: usize) -> (Vec<f32>, Counts) {
         let all = Mutex::new(std::collections::BTreeMap::new());
-        let counts = run_with(plan, band_rows, threads, Cancel::of(None), &|y, _, px, _| {
-            all.lock().unwrap().insert(y, px.to_vec());
-            Ok(())
-        })
+        let counts = run_with(
+            plan,
+            band_rows,
+            threads,
+            Cancel::of(None),
+            &|y, _, px, _| {
+                all.lock().unwrap().insert(y, px.to_vec());
+                Ok(())
+            },
+        )
         .unwrap();
         let all: Vec<Vec<f32>> = all.into_inner().unwrap().into_values().collect();
         (all.concat(), counts)

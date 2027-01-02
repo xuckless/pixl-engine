@@ -50,6 +50,9 @@ and in a real window from launch to the first picture (the owner, 2027-01-02):
 | Vello, Skia | 1,000 paths, a dense SVG, a text page scrolled |
 | darktable, libvips | A 24 MP RAW developed, graded and written |
 | FFmpeg | Three graded 4K tracks |
+| Bevy | A 3D scene orbited and edited, with what both engines have |
+| resvg | SVG files to pixels: dense, filtered, full of text |
+| MuPDF, PDFium | PDF pages opened and drawn: text, vectors, pictures |
 
 *Done when* each loss has its cause and what PIXL takes from it.
 

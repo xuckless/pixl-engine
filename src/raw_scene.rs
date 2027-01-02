@@ -761,7 +761,7 @@ pub(crate) fn develop(
                 threads,
                 cancel,
                 sessions,
-                &finish,
+                &mut |y, rows, px| finish(y, rows, px, threads),
             )?;
             (counts, Some(report))
         }
@@ -858,7 +858,7 @@ pub(crate) fn learned_demosaic(
     threads: usize,
     cancel: Cancel,
     sessions: crate::ai::session::Sessions<'_>,
-    finish: &bands::Emit<'_>,
+    finish: &mut bands::EmitInOrder<'_>,
 ) -> Result<
     (
         bands::Counts,
@@ -1031,7 +1031,7 @@ pub(crate) fn learned_demosaic(
                 }
             }
         }
-        finish(y, rows, &px, threads)
+        finish(y, rows, &px)
     };
     if above_scale_cap_pixels > 0 {
         // The classic develop of the rows made: the same plan, kept to

@@ -872,9 +872,13 @@ mod tests {
             });
             assert_eq!(spans.iter().map(|s| s.1).sum::<usize>(), 1000);
             assert!(spans.iter().all(|s| s.1 > 0));
-            assert!(spans.len() <= threads.workers().max(1));
+            let runs = |units: usize| match threads.workers() {
+                0 | 1 => 1,
+                n => (n * RUNS_PER_THREAD).min(units),
+            };
+            assert!(spans.len() <= runs(500));
             let ranges = map_ranges_min(10, 1, &threads, |first, count| (first, count));
-            let per = 10usize.div_ceil(threads.workers().max(1));
+            let per = 10usize.div_ceil(runs(10));
             assert_eq!(ranges.len(), 10usize.div_ceil(per));
         }
     }
