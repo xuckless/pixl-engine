@@ -13,7 +13,7 @@
 //! ([`vector_tiles::Fill::run`]), and a solid paint that nothing but its
 //! coverage and opacity weighs is laid a run at a time too: where the run has
 //! one coverage, one weight, and where that is 1 over alphas of 0 and 1, the
-//! colour itself.
+//! colour itself; whether what was written is a number is noted once.
 
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -523,6 +523,7 @@ impl Tile<'_, '_, '_> {
             px.iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(alpha)
         };
         let mut each = [0.0; RUN];
+        let mut sound = true;
         for y in at.y..at.bottom() {
             let mut x = at.x;
             while x < at.right() {
@@ -541,10 +542,7 @@ impl Tile<'_, '_, '_> {
                                 alpha.fill(1.0);
                             } else {
                                 for (px, alpha) in rgb.iter_mut().zip(alpha) {
-                                    if !over(px, alpha, s) {
-    let step = self.layer.step;
-    self.saw.made = Some(self.saw.made.map_or(step, |held| held.min(step)));
-}
+                                    sound &= over(px, alpha, s);
                                 }
                             }
                         }
@@ -554,16 +552,16 @@ impl Tile<'_, '_, '_> {
                             let s = opacity * cov;
                             if s > 0.0 {
                                 self.saw.samples += 4;
-                                if !over(px, alpha, s) {
-    let step = self.layer.step;
-    self.saw.made = Some(self.saw.made.map_or(step, |held| held.min(step)));
-}
+                                sound &= over(px, alpha, s);
                             }
                         }
                     }
                 }
                 x += n as i64;
             }
+        }
+        if !sound {
+            self.wrote_no_number();
         }
     }
 

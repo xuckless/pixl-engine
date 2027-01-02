@@ -593,7 +593,8 @@ by tiles, for both devices: a pixel reads its tile's list.
   the pixels it crosses; a stroke leaves out a segment whose box is further
   from the pixel than the widest width and a pixel, except in a band beside its
   loop. A solid paint that only its coverage and opacity weigh is laid by runs
-  too. The same bits as a pixel at a time.
+  too, and whether its samples are numbers is noted once a layer's row of
+  tiles. The same bits as a pixel at a time.
 - `GlyphColourLayers` and `TextAnimatorOpacity` file each outline the same way
   and paint glyph by glyph, each over the pixels its box reaches, a pixel at a
   time.
