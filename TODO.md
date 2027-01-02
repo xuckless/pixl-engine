@@ -94,7 +94,16 @@ platform (D44).
 
 **Not in it:** new features; bindings beyond Node's; the frozen API (that is 1.0).
 
-**0.24.0 is done when** each declared set builds in CI, a break in the header
+- **A frame that stops when told** (asked for by the owner, 2027-01-02; before the release). Today a render hands
+  the GPU its whole chain at once, so a `CancelToken` set after that should have to wait the chain out:
+  on a 24 MP photo with twelve ops, some 40 ms in which the next drag waits behind a picture nobody will see.
+  To build: a long chain handed over in parts, no more than two of them waiting on the device, the token looked at
+  between them, so that a dropped frame gives the device back within about one part. Short frames
+  stay one part. No sample changes. First, the row that times it as it is (`first_answer`, "dropped after 5 ms"):
+  *done when* that row returns within 5 ms of the token on an RTX 5060 and 10 ms on an M2 Pro, a frame not
+  dropped costs under 3 % more, and a test drops frames at many moments and finds the next one's bits unchanged.
+
+**0.24.0 is done when** a dropped frame stops as stated above, each declared set builds in CI, a break in the header
 fails it, and M2's parity holds on the released commit.
 
 ## 2D and 3D, complete
