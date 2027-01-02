@@ -3,8 +3,8 @@
 //! CPU's does, and cuts the answer to the node's rectangle.
 
 use super::kernels::{
-    Buf, GpuCx, GpuKernel, GpuWork, KernelStep, Layout, Shape, Step, Threads, algebra, box_means, cut,
-    f32s, i32_of, step, words,
+    Buf, GpuCx, GpuKernel, GpuWork, KernelStep, Layout, Shape, Step, Threads, algebra, box_means,
+    cut, f32s, i32_of, step, words,
 };
 use super::spec::{BAND, BEVEL, DISC, EXTREME, PLANE_ALGEBRA, Pack};
 use crate::color::mask::FeatherEdge;

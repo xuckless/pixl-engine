@@ -9954,7 +9954,9 @@ mod walk_tests {
         // clamp.
         let mut clamped = 0u64;
         let want: Vec<u32> = input
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|p| [p[1], p[2], p[0]])
             .map(|v| {
                 clamped += u64::from(v < black || v > white);

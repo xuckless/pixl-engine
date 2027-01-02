@@ -241,7 +241,7 @@ impl Rounded {
         for (start, end) in [(y0, ya), (yb, y1)] {
             let lo = start.max(cy - SHADOW_SIGMAS * sigma);
             let hi = end.min(cy + SHADOW_SIGMAS * sigma);
-            if !(hi > lo) {
+            if hi <= lo {
                 continue;
             }
             let strip = (hi - lo) / SHADOW_STEPS as f64;
@@ -626,7 +626,7 @@ impl Op for Boxes {
         let mut pixels: Vec<[f32; 4]> = match &under {
             Some(u) => {
                 let alpha = u.alpha.as_ref().map(Pixels::cpu).transpose()?;
-                let rgb = u.rgb.cpu()?.chunks_exact(3).enumerate();
+                let rgb = u.rgb.cpu()?.as_chunks::<3>().0.iter().enumerate();
                 rgb.map(|(k, c)| [c[0], c[1], c[2], alpha.map_or(1.0, |a| a[k])])
                     .collect()
             }

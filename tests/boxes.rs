@@ -250,7 +250,7 @@ fn a_box_at_whole_pixels_is_exact() {
     shape.fill = Some([1.0, 0.0, 0.0, 0.5]);
     let under = Some(([0.0, 1.0, 0.0], Referred::Display));
     let (rgb, alpha) = drawn(boxes(vec![shape]), under, ONE, FULL, 2).expect("renders");
-    for (k, (&a, c)) in alpha.iter().zip(rgb.chunks_exact(3)).enumerate() {
+    for (k, (&a, c)) in alpha.iter().zip(rgb.as_chunks::<3>().0).enumerate() {
         let (x, y) = (k as u32 % W, k as u32 / W);
         let within = (3..13).contains(&x) && (4..10).contains(&y);
         let want = if within {
@@ -258,7 +258,7 @@ fn a_box_at_whole_pixels_is_exact() {
         } else {
             [0.0, 1.0, 0.0]
         };
-        assert_eq!((a, c), (1.0, &want[..]), "({x}, {y})");
+        assert_eq!((a, &c[..]), (1.0, &want[..]), "({x}, {y})");
     }
 }
 
@@ -383,7 +383,9 @@ fn a_region_a_thread_count_and_a_scale_draw_the_same() {
     let draw = |node, scale, roi, threads| {
         let (rgb, alpha) = drawn(node, under, scale, roi, threads).expect("renders");
         let bits: Vec<[u32; 4]> = rgb
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .zip(alpha)
             .map(|(c, a)| [c[0], c[1], c[2], a].map(f32::to_bits))
             .collect();
