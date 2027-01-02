@@ -15,8 +15,9 @@ use super::kernels::{Layer, PathInk, PathStep, PathWords, Source, paths_build, s
 use super::mirror::{self, Pipe};
 use super::pipelines::{Layouts, Pipelines, Runs};
 use super::spec::{self, GRAPH_HEADER, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS};
+use super::texture::GpuTexel;
 use super::{
-    COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSample, GpuSession, GpuSpec,
+    COUNTER_WORDS, GpuAdapter, GpuBackend, GpuBuffer, GpuFrame, GpuSession, GpuSpec,
     Graded, Kernel, Program, Scratchpad, Span, Step, Then, Way, grid, reword,
 };
 use crate::color::grade::GradeReport;
@@ -77,9 +78,8 @@ pub(crate) struct Device {
     max_groups: u32,
     /// Where a storage binding may start in a buffer (a step's words).
     offset_align: u64,
-    /// The first error the device raised outside a batch's scopes, or its
-    /// loss: once set, every batch refuses.
-    broken: Arc<Mutex<Option<String>>>,
+    /// Whose the device is, and so how its failures are learnt.
+    health: Health,
     /// Free buffers between renders, by room in words, and their bytes: the
     /// next frame is mostly the last one's sizes, and a new buffer is the
     /// driver's work and a clear. Only a [`Pool`]'s buffers enter. All work
@@ -94,6 +94,16 @@ pub(crate) struct Device {
     unbound_write: wgpu::Buffer,
     /// The WebGPU test instrument's child ([`mirror`]), almost always `None`.
     mirror: Option<Arc<Mutex<Pipe>>>,
+}
+
+/// How a session learns that its device has failed.
+pub(super) enum Health {
+    /// PIXL's own device: its error handler and lost callback keep the first
+    /// failure, and once it is set every batch refuses.
+    Own(Arc<Mutex<Option<String>>>),
+    /// The host's device, whose one handler and one callback are left as they
+    /// are: every batch is scoped, and loss is asked of the device.
+    Host,
 }
 
 /// Free buffers by room in words, those the host reads apart, free card
@@ -268,9 +278,21 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
     }))
     .map_err(|e| PixlError::grade("gpu", format!("{}: no device ({e})", info.name)))?;
 
-    // Errors a batch's scopes don't catch, and a lost device (a driver
-    // reset reports itself only here): kept on the session, and every
-    // batch after refuses.
+    let health = watch(&device);
+    Ok(session_on(
+        (id, started, spec.backend),
+        &info,
+        (device, queue),
+        &limits,
+        health,
+        mirror::open()?,
+    ))
+}
+
+/// The [`Health`] of a device PIXL made, learnt through its handler and its
+/// lost callback: errors a batch's scopes don't catch, and a lost device (a
+/// driver reset reports itself only there).
+pub(super) fn watch(device: &wgpu::Device) -> Health {
     let broken = Arc::new(Mutex::new(None::<String>));
     let mark = |b: &Arc<Mutex<Option<String>>>, why: String| {
         let mut g = b.lock().unwrap_or_else(|e| e.into_inner());
@@ -282,8 +304,19 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
     device.set_device_lost_callback(move |reason, msg| {
         mark(&on_lost, format!("device lost ({reason:?}): {msg}"))
     });
+    Health::Own(broken)
+}
 
-    let mirror = mirror::open()?;
+/// The session on `device` and `queue`, numbered `id`: what every way of
+/// opening one shares. It changes nothing about the device.
+pub(super) fn session_on(
+    (id, started, backend): (u64, Instant, GpuBackend),
+    info: &wgpu::AdapterInfo,
+    (device, queue): (wgpu::Device, wgpu::Queue),
+    limits: &wgpu::Limits,
+    health: Health,
+    mirror: Option<Pipe>,
+) -> Arc<GpuSession> {
     let mut adapter_name = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
     let mut max_binding = limits
         .max_storage_buffer_binding_size
@@ -340,10 +373,10 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
     };
     let unbound_read = unbound("unbound read");
     let unbound_write = unbound("unbound write");
-    Ok(Arc::new(GpuSession {
+    Arc::new(GpuSession {
         id,
         adapter: adapter_name,
-        backend: spec.backend,
+        backend,
         open_ms: started.elapsed().as_secs_f64() * 1e3,
         dev: Device {
             device,
@@ -353,19 +386,27 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
             max_binding,
             max_groups,
             offset_align,
-            broken,
+            health,
             spare: Mutex::new(Spare::default()),
             unbound_read,
             unbound_write,
             mirror,
         },
-    }))
+    })
 }
 
 impl GpuSession {
     fn check(&self) -> Result<(), PixlError> {
-        let g = self.dev.broken.lock().unwrap_or_else(|e| e.into_inner());
-        match g.as_ref() {
+        let why = match &self.dev.health {
+            Health::Own(broken) => broken.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            Health::Host => self
+                .dev
+                .device
+                .as_core()
+                .is_some_and(|d| !d.is_valid())
+                .then(|| "device lost".to_string()),
+        };
+        match why {
             Some(why) => Err(PixlError::grade(
                 "gpu",
                 format!("{}: {why}; open a new session", self.adapter),
@@ -392,18 +433,19 @@ impl GpuSession {
 }
 
 /// Run `work` inside a validation and an out-of-memory scope, then wait:
-/// an error either raised is the batch's. Without [`validation_on`] no
-/// scopes are pushed: errors then surface through the device's broken
-/// callback and the next [`GpuSession::check`], which every batch reaches.
+/// an error either raised is the batch's. On PIXL's own device without
+/// [`validation_on`] no scopes are pushed: errors then surface through the
+/// device's handler and the next [`GpuSession::check`], which every batch
+/// reaches. On a host's they are always pushed, so that no error of PIXL's
+/// reaches the host's handler; the scopes are popped before this returns.
 fn scoped<T>(
     session: &GpuSession,
     work: impl FnOnce() -> Result<T, PixlError>,
 ) -> Result<T, PixlError> {
-    if !validation_on() {
-        session.check()?;
+    session.check()?;
+    if matches!(session.dev.health, Health::Own(_)) && !validation_on() {
         return work();
     }
-    session.check()?;
     let device = &session.dev.device;
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -2012,11 +2054,13 @@ pub(crate) fn read_frame(frame: &GpuFrame) -> Result<Vec<u8>, PixlError> {
         .collect())
 }
 
-/// A texture's bytes a texel and format, for a caller's of `sample`s.
-pub(crate) fn texture_format(sample: GpuSample) -> wgpu::TextureFormat {
-    match sample {
-        GpuSample::F16 => wgpu::TextureFormat::Rgba16Float,
-        GpuSample::F32 => wgpu::TextureFormat::Rgba32Float,
+/// The wgpu format of a caller's texture of `texel`s.
+pub(crate) fn texture_format(texel: GpuTexel) -> wgpu::TextureFormat {
+    match texel {
+        GpuTexel::F16 => wgpu::TextureFormat::Rgba16Float,
+        GpuTexel::F32 => wgpu::TextureFormat::Rgba32Float,
+        GpuTexel::Rgba8 => wgpu::TextureFormat::Rgba8Unorm,
+        GpuTexel::Bgra8 => wgpu::TextureFormat::Bgra8Unorm,
     }
 }
 
@@ -2027,30 +2071,38 @@ pub(crate) enum TextureCopy {
     IntoTexture,
 }
 
-/// `texture` and `buffer`, whose lines are `row` texels apart, copied one into
-/// the other on the device, and waited for: the caller has its texture back in
-/// the state it was handed over in (Vulkan's `GENERAL`).
+/// `buffer`, whose lines are `bytes_per_row` apart, and the `size` texels of
+/// `texture` from `origin`, copied one into the other on the device, and
+/// waited for. With `hand_back`, the texture is then put in that state (a
+/// native one: Vulkan's `GENERAL`); without, wgpu keeps its state.
 pub(crate) fn copy_texture(
     session: &GpuSession,
-    texture: &wgpu::Texture,
-    buffer: &wgpu::Buffer,
-    (row, sample): (u32, GpuSample),
+    (texture, hand_back): (&wgpu::Texture, Option<wgpu::wgt::TextureUses>),
+    (buffer, bytes_per_row): (&wgpu::Buffer, u32),
+    (origin, size): ([u32; 2], [u32; 2]),
     way: TextureCopy,
 ) -> Result<(), PixlError> {
-    let texel = 4 * sample.bytes() as u32;
-    let size = texture.size();
+    let size = wgpu::Extent3d {
+        width: size[0],
+        height: size[1],
+        depth_or_array_layers: 1,
+    };
     let lines = wgpu::TexelCopyBufferInfo {
         buffer,
         layout: wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(row * texel),
+            bytes_per_row: Some(bytes_per_row),
             rows_per_image: Some(size.height),
         },
     };
-    let whole = wgpu::TexelCopyTextureInfo {
+    let part = wgpu::TexelCopyTextureInfo {
         texture,
         mip_level: 0,
-        origin: wgpu::Origin3d::ZERO,
+        origin: wgpu::Origin3d {
+            x: origin[0],
+            y: origin[1],
+            z: 0,
+        },
         aspect: wgpu::TextureAspect::All,
     };
     // The mirror has no textures: a copy's buffer crosses the pipe, the
@@ -2070,17 +2122,19 @@ pub(crate) fn copy_texture(
             .device
             .create_command_encoder(&Default::default());
         match way {
-            TextureCopy::OutOfTexture => encoder.copy_texture_to_buffer(whole, lines, size),
-            TextureCopy::IntoTexture => encoder.copy_buffer_to_texture(lines, whole, size),
+            TextureCopy::OutOfTexture => encoder.copy_texture_to_buffer(part, lines, size),
+            TextureCopy::IntoTexture => encoder.copy_buffer_to_texture(lines, part, size),
         }
-        encoder.transition_resources(
-            std::iter::empty(),
-            std::iter::once(wgpu::wgt::TextureTransition {
-                texture,
-                selector: None,
-                state: HANDED_OVER,
-            }),
-        );
+        if let Some(state) = hand_back {
+            encoder.transition_resources(
+                std::iter::empty(),
+                std::iter::once(wgpu::wgt::TextureTransition {
+                    texture,
+                    selector: None,
+                    state,
+                }),
+            );
+        }
         session.dev.queue.submit([encoder.finish()]);
         wait(session)
     })?;
@@ -2106,6 +2160,11 @@ pub(crate) const HANDED_OVER: wgpu::wgt::TextureUses =
 impl Device {
     pub(crate) fn wgpu(&self) -> &wgpu::Device {
         &self.device
+    }
+
+    /// Whether the device is the host's own `wgpu` device.
+    pub(crate) fn hosted(&self) -> bool {
+        matches!(self.health, Health::Host)
     }
 }
 

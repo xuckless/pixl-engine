@@ -8,17 +8,17 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
-#[cfg(target_vendor = "apple")]
 use std::ptr::NonNull;
 use std::sync::Arc;
 
 use pixl_engine::PixlError;
 use pixl_engine::Time;
-use pixl_engine::frame::{FrameFields, FrameLayout, MemoryFrame};
+use pixl_engine::frame::{FrameFields, FrameLayout, MemoryFrame, PlaneAt};
 use pixl_engine::graph::nodes::pixel_source::PixelColour;
 use pixl_engine::graph::{Frame, FrameProvider};
 use pixl_engine::pixl_audio::unit::FadeShape;
 use pixl_engine::pixl_audio::{Event, EventKind, LoopRange, Program, Runtime};
+use pixl_engine::{GpuSession, VulkanDevice};
 use pixl_host::{Object, Objects, Reply, error_json};
 use serde::Deserialize;
 use serde_json::Value;
@@ -389,6 +389,8 @@ pub struct PixlFrameSource {
     >,
     pub done: Option<unsafe extern "C" fn(user: *mut c_void, frame: *mut PixlFrameMemory)>,
     pub release: Option<unsafe extern "C" fn(user: *mut c_void)>,
+    /// Every frame is as the spec states it.
+    pub described: bool,
 }
 
 /// What every frame of a source is.
@@ -406,6 +408,20 @@ struct FramesSpec {
 struct Frames {
     source: PixlFrameSource,
     spec: FramesSpec,
+}
+
+impl Frames {
+    /// What every frame is, its planes at `planes`.
+    fn frame_at(&self, planes: Vec<PlaneAt>) -> MemoryFrame {
+        MemoryFrame {
+            width: self.spec.width,
+            height: self.spec.height,
+            layout: self.spec.layout,
+            planes,
+            fields: self.spec.fields,
+            colour: self.spec.colour.clone(),
+        }
+    }
 }
 
 // SAFETY: `pixl.h` asks that a source's functions may be called from any
@@ -485,14 +501,7 @@ impl FrameProvider for Frames {
         }
         copied?;
         Ok(Frame::Memory {
-            frame: MemoryFrame {
-                width: s.width,
-                height: s.height,
-                layout: s.layout,
-                planes,
-                fields: s.fields,
-                colour: s.colour.clone(),
-            },
+            frame: self.frame_at(planes),
             bytes: Arc::new(bytes),
         })
     }
@@ -505,10 +514,12 @@ impl FrameProvider for Frames {
         (self.spec.width, self.spec.height)
     }
 
-    /// Not known: `pixl.h`'s frame source does not say whether its frames are
-    /// all as its spec states them before one is asked for.
+    /// The spec's, where the source says its frames are as it states.
     fn describes(&self) -> Option<MemoryFrame> {
-        None
+        self.source.described.then(|| {
+            let s = &self.spec;
+            self.frame_at(s.layout.packed(s.width, s.height).0)
+        })
     }
 }
 
@@ -529,7 +540,9 @@ pub unsafe extern "C" fn pixl_frame_source(
         // SAFETY: the caller's promise; `size` is the first field.
         let stated = unsafe { source.cast::<usize>().as_ref() }
             .ok_or_else(|| PixlError::invalid("source", "is null"))?;
-        if *stated != std::mem::size_of::<PixlFrameSource>() {
+        // A struct that ends before `described` is the one before it grew.
+        let before = std::mem::offset_of!(PixlFrameSource, described);
+        if *stated != before && *stated != std::mem::size_of::<PixlFrameSource>() {
             return Err(PixlError::invalid(
                 "source.size",
                 format!(
@@ -538,8 +551,19 @@ pub unsafe extern "C" fn pixl_frame_source(
                 ),
             ));
         }
-        // SAFETY: as large as this library's struct, by the check above.
-        let (source, spec) = unsafe { (*source, slice(spec, spec_len)) };
+        let mut whole = std::mem::MaybeUninit::<PixlFrameSource>::zeroed();
+        // SAFETY: `stated` bytes of `source` are the caller's, and no more than
+        // this library's struct, by the check above.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                source.cast::<u8>(),
+                whole.as_mut_ptr().cast::<u8>(),
+                *stated,
+            );
+        }
+        // SAFETY: zero is a value of every field (null, no function, false),
+        // and the rest is the caller's struct.
+        let (source, spec) = unsafe { (whole.assume_init(), slice(spec, spec_len)) };
         let spec = serde_json::from_slice::<FramesSpec>(spec);
         let release = |e: PixlError| {
             if let Some(release) = source.release {
@@ -613,6 +637,124 @@ pub unsafe extern "C" fn pixl_texture_from_metal(
             json: serde_json::json!({}),
             objects: vec![("texture".to_string(), Object::Texture(Arc::new(texture)))],
         })
+    };
+    reply(made())
+}
+
+// ── A host's GPU ───────────────────────────────────────────────────────────
+
+/// A GPU session as the reply's object `gpu`, reported as the call `gpu`
+/// reports it.
+fn session_reply(session: Arc<GpuSession>) -> Reply {
+    Reply {
+        json: serde_json::json!({
+            "adapter": session.adapter(),
+            "backend": session.backend(),
+            "open_ms": session.open_ms(),
+        }),
+        objects: vec![("gpu".to_string(), Object::Gpu(session))],
+    }
+}
+
+/// A GPU session on the host's `id<MTLDevice>` and `id<MTLCommandQueue>`, as
+/// the reply's object `gpu`.
+///
+/// # Safety
+/// `device` and `queue` are null or live objects of those protocols.
+#[cfg(target_vendor = "apple")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pixl_gpu_from_metal(
+    device: *mut c_void,
+    queue: *mut c_void,
+) -> *mut PixlReply {
+    let made = || -> Result<Reply, PixlError> {
+        let device =
+            NonNull::new(device).ok_or_else(|| PixlError::invalid("device", "is null"))?;
+        let queue = NonNull::new(queue).ok_or_else(|| PixlError::invalid("queue", "is null"))?;
+        // SAFETY: the caller's promise is this function's own.
+        Ok(session_reply(unsafe {
+            GpuSession::on_metal(device, queue)
+        }?))
+    };
+    reply(made())
+}
+
+/// A Vulkan device of the host's; `pixl.h` states each field.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PixlVulkanDevice {
+    pub size: usize,
+    pub instance: *mut c_void,
+    pub api_version: u32,
+    pub physical_device: *mut c_void,
+    pub device: *mut c_void,
+    pub queue: *mut c_void,
+    pub queue_family: u32,
+    pub queue_index: u32,
+    pub instance_extensions: *const *const c_char,
+    pub instance_extension_count: usize,
+    pub device_extensions: *const *const c_char,
+    pub device_extension_count: usize,
+}
+
+/// A GPU session on the host's Vulkan device, as the reply's object `gpu`.
+///
+/// # Safety
+/// `host` is null or a live struct of `host.size` bytes whose handles and
+/// lists keep `pixl.h`'s promises.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pixl_gpu_from_vulkan(host: *const PixlVulkanDevice) -> *mut PixlReply {
+    let made = || -> Result<Reply, PixlError> {
+        // SAFETY: the caller's promise; `size` is the first field.
+        let stated = unsafe { host.cast::<usize>().as_ref() }
+            .ok_or_else(|| PixlError::invalid("host", "is null"))?;
+        if *stated != std::mem::size_of::<PixlVulkanDevice>() {
+            return Err(PixlError::invalid(
+                "host.size",
+                "is not this library's PixlVulkanDevice: build against its own pixl.h",
+            ));
+        }
+        // SAFETY: as large as this library's struct, by the check above.
+        let host = unsafe { *host };
+        let handle = |p: *mut c_void, field: &str| {
+            NonNull::new(p).ok_or_else(|| PixlError::invalid(field, "is null"))
+        };
+        let names = |list: *const *const c_char, count: usize, field: &str| {
+            // SAFETY: the caller's promise: `count` entries.
+            unsafe { slice(list, count) }
+                .iter()
+                .map(|&name| {
+                    if name.is_null() {
+                        return Err(PixlError::invalid(field, "holds a null name"));
+                    }
+                    // SAFETY: not null, and the caller vouches for a C string.
+                    Ok(unsafe { CStr::from_ptr(name) })
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let instance_extensions = names(
+            host.instance_extensions,
+            host.instance_extension_count,
+            "host.instance_extensions",
+        )?;
+        let device_extensions = names(
+            host.device_extensions,
+            host.device_extension_count,
+            "host.device_extensions",
+        )?;
+        let device = VulkanDevice {
+            instance: handle(host.instance, "host.instance")?,
+            api_version: host.api_version,
+            physical_device: handle(host.physical_device, "host.physical_device")?,
+            device: handle(host.device, "host.device")?,
+            queue: handle(host.queue, "host.queue")?,
+            queue_family: host.queue_family,
+            queue_index: host.queue_index,
+            instance_extensions: &instance_extensions,
+            device_extensions: &device_extensions,
+        };
+        // SAFETY: the caller's promise is this function's own.
+        Ok(session_reply(unsafe { GpuSession::on_vulkan(device) }?))
     };
     reply(made())
 }

@@ -130,6 +130,10 @@ typedef struct PixlFrameSource {
     void (*done)(void *user, PixlFrameMemory *frame);
     // Nothing will ask again. Called once, on any thread. May be null.
     void (*release)(void *user);
+    // True: every frame is as the spec states it, so the render need not ask
+    // for one before it knows that (a clip under an opaque one is not
+    // decoded). A `size` that ends before this field says false.
+    bool described;
 } PixlFrameSource;
 
 // The reply's object "frame_source": give it to a call as "frame_sources/<key>".
@@ -150,7 +154,50 @@ void *pixl_gpu_metal_device(const PixlObject *gpu);
 // reply that is not ok.
 PixlReply *pixl_texture_from_metal(const PixlObject *gpu, void *texture,
                                    const uint8_t *spec, size_t spec_len);
+// A GPU session on the host's own id<MTLDevice> and id<MTLCommandQueue>, both
+// retained: the reply's object "gpu", with the report of the call "gpu". PIXL
+// sets nothing on them. The host promises that both are live objects of those
+// protocols. Never null: a refusal, of another device's queue or of a limit
+// below WebGPU's default too, is a reply that is not ok.
+PixlReply *pixl_gpu_from_metal(void *device, void *queue);
 #endif
+
+// A Vulkan device of the host's.
+typedef struct PixlVulkanDevice {
+    size_t size;              // sizeof(PixlVulkanDevice)
+    void *instance;           // VkInstance
+    uint32_t api_version;     // the apiVersion the instance was made with
+    void *physical_device;    // VkPhysicalDevice
+    void *device;             // VkDevice
+    void *queue;              // VkQueue, the one the family and index name
+    uint32_t queue_family;    // a family with graphics and compute
+    uint32_t queue_index;
+    // The extensions enabled on the instance and on the device, each a
+    // terminated string.
+    const char *const *instance_extensions;
+    size_t instance_extension_count;
+    const char *const *device_extensions;
+    size_t device_extension_count;
+} PixlVulkanDevice;
+
+// A GPU session on the host's Vulkan device: the reply's object "gpu", with
+// the report of the call "gpu". Nothing of the host's is destroyed when the
+// session goes. The host promises:
+// - the handles are live, of one another as stated, and stay so until the
+//   session and every object made on it are freed;
+// - the extension lists, family and index are what the instance and device
+//   were made with;
+// - the device was made with each of these features the physical device has:
+//   robustBufferAccess, independentBlend, sampleRateShading, imageCubeArray,
+//   samplerAnisotropy, depthBiasClamp, fragmentStoresAndAtomics,
+//   multiDrawIndirect, timelineSemaphore, robustImageAccess,
+//   shaderZeroInitializeWorkgroupMemory and, with VK_EXT_robustness2,
+//   robustBufferAccess2 and robustImageAccess2. PIXL's shaders leave out the
+//   checks these make;
+// - nothing else uses the queue while a call of PIXL's runs on the session.
+// Never null: a refusal, naming a missing extension or limit, is a reply that
+// is not ok. In a build without Vulkan it is refused by "gpu.backend".
+PixlReply *pixl_gpu_from_vulkan(const PixlVulkanDevice *host);
 
 // Off the audio thread: the program inside the object "compile_audio" made,
 // taken out once and then the caller's. Null for another kind or null, when it

@@ -105,7 +105,7 @@ static PixlReply *render(const PixlObject *graph, const PixlObject *source, int 
 
 int main(void) {
     Decoder decoder = {0};
-    PixlFrameSource source = {sizeof source, &decoder, frame, done, release};
+    PixlFrameSource source = {sizeof source, &decoder, frame, done, release, true};
     PixlObject *frames =
         first(pixl_frame_source(&source, (const uint8_t *)SPEC, strlen(SPEC)), "frame source");
     PixlObject *graph = first(call("graph", GRAPH, NULL, 0), "graph");
@@ -133,6 +133,13 @@ int main(void) {
     pixl_object_free(frames);
     pixl_object_free(graph);
     check(decoder.released == 1, "released once");
+
+    // The struct before `described` is still taken, and reads as false.
+    source.size = offsetof(PixlFrameSource, described);
+    PixlObject *before =
+        first(pixl_frame_source(&source, (const uint8_t *)SPEC, strlen(SPEC)), "the struct before it grew");
+    pixl_object_free(before);
+    check(decoder.released == 2, "released once more");
 
     source.size = 1;
     PixlReply *old = pixl_frame_source(&source, (const uint8_t *)SPEC, strlen(SPEC));

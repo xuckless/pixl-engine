@@ -15,6 +15,10 @@ use std::ops::Index;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod changed;
+
+pub use changed::changed_rect;
+
 use super::cache::{Keys, Said, Verdict};
 use super::curve::{self, Curve};
 use super::kind::KindMark;
@@ -1325,31 +1329,18 @@ impl<'r> Run<'r> {
         })
     }
 
-    /// The rectangles `of`'s instances must make, backward from `roi` on the
-    /// wanted raster outputs, checked against the limits. Nothing is
-    /// evaluated. A node `whole_of` names a key for, given its place and what
-    /// is asked of it, is made over its extent, decided before its inputs'
-    /// rectangles are worked out.
-    fn plan(
+    /// Forward over `of`'s instances: where each picture can be anything but
+    /// clear (`Op::ink`), and whether a part of it is the whole's, cut, all the
+    /// way down.
+    fn marks(
         &self,
         of: &Extents<'r>,
         known: &Rows<PlanIn<'_>>,
-        roi: Option<Rect>,
-        whole_of: impl Fn(usize, Rect) -> Option<NodeKey>,
-    ) -> Result<Planned, PixlError> {
+    ) -> (Vec<Option<Rect>>, Vec<bool>) {
         let Extents {
-            wanted,
-            order,
-            places,
-            ext,
-            ..
+            order, places, ext, ..
         } = of;
-        let len = order.len();
-        let req: &'r RenderRequest = self.req;
-        let scale = req.scale;
-
-        // Forward, where each picture can be anything but clear (`Op::ink`),
-        // and whether a part of it is the whole's, cut, all the way down.
+        let (len, req, scale) = (order.len(), self.req, self.req.scale);
         let cache = req.cache.as_deref();
         let stated = |uid: Uid| cache.is_none_or(|c| c.pinned(uid).is_none());
         let mut marked: Vec<Option<Rect>> = Vec::with_capacity(len);
@@ -1379,6 +1370,32 @@ impl<'r> Run<'r> {
             let mark = ink.and_then(|ink| lies(ink, path, on, moved));
             marked.push(ext[n].map(|e| mark.map_or(e, |m| m.intersect(e))));
         }
+        (marked, cuts)
+    }
+
+    /// The rectangles `of`'s instances must make, backward from `roi` on the
+    /// wanted raster outputs, checked against the limits. Nothing is
+    /// evaluated. A node `whole_of` names a key for, given its place and what
+    /// is asked of it, is made over its extent, decided before its inputs'
+    /// rectangles are worked out.
+    fn plan(
+        &self,
+        of: &Extents<'r>,
+        known: &Rows<PlanIn<'_>>,
+        roi: Option<Rect>,
+        whole_of: impl Fn(usize, Rect) -> Option<NodeKey>,
+    ) -> Result<Planned, PixlError> {
+        let Extents {
+            wanted,
+            order,
+            places,
+            ext,
+            ..
+        } = of;
+        let len = order.len();
+        let req: &'r RenderRequest = self.req;
+
+        let (marked, cuts) = self.marks(of, known);
 
         // Rectangles, backward.
         let mut rect: Vec<Option<Rect>> = vec![None; len];
@@ -1484,16 +1501,7 @@ impl<'r> Run<'r> {
         for &n in wanted {
             unseen[n] = false;
         }
-        // Readers first.
-        for (n, r) in order.iter().enumerate().rev() {
-            let through = r.op.shows_hidden() && !unseen[n];
-            for (s, m) in wired(r, &places[n]) {
-                match r.op.takes_short(s.port).filter(|_| !through) {
-                    Some(clear) => round[m] = round[m].max(clear),
-                    None => unseen[m] = false,
-                }
-            }
-        }
+        unseen_through(order, places, &mut unseen, &mut round);
         for (ink, unseen) in trim.iter_mut().zip(&unseen) {
             if !unseen {
                 *ink = None;
@@ -3110,6 +3118,26 @@ fn wired<'a>(
         .iter()
         .zip(places)
         .filter_map(|(s, m)| Some((s, (*m)?)))
+}
+
+/// Readers first: `unseen[m]` stays set only where every reader of `m` takes
+/// it short, and `round[m]` is the most clear pixels one of them reads round
+/// its marks.
+fn unseen_through(
+    order: &[Inst],
+    places: &Rows<Option<usize>>,
+    unseen: &mut [bool],
+    round: &mut [usize],
+) {
+    for (n, r) in order.iter().enumerate().rev() {
+        let through = r.op.shows_hidden() && !unseen[n];
+        for (s, m) in wired(r, &places[n]) {
+            match r.op.takes_short(s.port).filter(|_| !through) {
+                Some(clear) => round[m] = round[m].max(clear),
+                None => unseen[m] = false,
+            }
+        }
+    }
 }
 
 /// Where a node with this `ink` can mark, its raster inputs lying where `on`

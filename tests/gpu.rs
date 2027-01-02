@@ -2764,7 +2764,7 @@ fn a_render_passes_through_a_texture() {
     let spec = GpuTextureSpec {
         width: W,
         height: H,
-        sample: GpuSample::F16,
+        sample: GpuTexel::F16,
     };
     let texture = GpuTexture::own(s.clone(), spec).expect("texture");
     texture.write(image).expect("write");
@@ -8976,4 +8976,179 @@ fn a_source_with_an_icc_profile_has_no_kernel() {
     req.resources = res;
     let refused = pixl_engine::graph::render(req).expect_err("refused");
     assert!(refused.to_string().contains("ICC"), "{refused}");
+}
+
+/// A device and queue as a host makes its own, asking `limits`; `None` where
+/// `open` would skip.
+fn host_device(limits: wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
+    open()?;
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = match BACKEND {
+        GpuBackend::Metal => wgpu::Backends::METAL,
+        GpuBackend::Vulkan => wgpu::Backends::VULKAN,
+        GpuBackend::WebGpu => wgpu::Backends::BROWSER_WEBGPU,
+    };
+    let instance = wgpu::Instance::new(desc);
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+        .expect("an adapter, as PIXL found one");
+    let made = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: limits,
+        ..Default::default()
+    }));
+    Some(made.expect("a device"))
+}
+
+/// A session on a host's device of WebGPU's default limits renders as PIXL's
+/// own does; one short of a limit is refused by its name.
+#[test]
+fn a_session_on_the_hosts_device_renders_and_refuses_too_little_of_it() {
+    let short = wgpu::Limits {
+        max_storage_buffers_per_shader_stage: 4,
+        ..wgpu::Limits::default()
+    };
+    let Some((device, queue)) = host_device(short) else {
+        return;
+    };
+    let refused = GpuSession::on_device(&device, &queue).expect_err("too little");
+    assert!(
+        matches!(&refused, PixlError::InvalidRequest { field, .. }
+            if field == "device.limits.max_storage_buffers_per_shader_stage"),
+        "{refused}"
+    );
+
+    let (device, queue) = host_device(wgpu::Limits::default()).expect("as above");
+    let s = GpuSession::on_device(&device, &queue).expect("a session");
+    let g = graph(vec![gradient_node(1)], 1);
+    let report = parity(request_at(g, Placement::Cpu, Time::ZERO), on(&s)).expect("parity");
+    assert!(report.within, "{report:?}");
+}
+
+/// A half-clear grey written to a host's textures at its place: premultiplied,
+/// in the display's curve for bytes and linear for halves, and nothing else
+/// of the texture touched.
+#[test]
+fn a_display_write_is_premultiplied_and_lies_at_its_place() {
+    let Some((device, queue)) = host_device(wgpu::Limits::default()) else {
+        return;
+    };
+    let s = GpuSession::on_device(&device, &queue).expect("a session");
+    let at = Rect::new(2, 3, 4, 2);
+    let grey = node(
+        1,
+        NodeKind::Solid(solid::Solid {
+            rect: at,
+            rgb: [0.2; 3],
+            alpha: 0.5,
+            colour: sdr(),
+        }),
+        &[],
+    );
+    let report = pixl_engine::graph::render(request_at(
+        graph(vec![grey], 1),
+        Placement::Cpu,
+        Time::ZERO,
+    ))
+    .expect("render");
+    let Value::Image(image) = &report.outputs[0].1 else {
+        panic!("a solid is a picture");
+    };
+    // sRGB's curve (IEC 61966-2-1); grey stays grey into any D65 space.
+    let coded = 1.055 * 0.2f32.powf(1.0 / 2.4) - 0.055;
+    let srgb: OutputSignal = serde_json::from_value(serde_json::json!({"Sdr": {
+        "space": "Srgb",
+        "intent": "RelativeColorimetric",
+        "black_point_compensation": false,
+        "gamut": "Clip",
+    }}))
+    .expect("a signal");
+    let linear: OutputSignal =
+        serde_json::from_value(serde_json::json!({"Linear": {"space": "PixlRgb"}}))
+            .expect("a signal");
+    for (format, signal, want, within) in [
+        (
+            wgpu::TextureFormat::Bgra8Unorm,
+            srgb,
+            [coded * 0.5, coded * 0.5, coded * 0.5, 0.5],
+            1.0 / 255.0,
+        ),
+        (
+            wgpu::TextureFormat::Rgba16Float,
+            linear,
+            [0.1, 0.1, 0.1, 0.5],
+            1.0 / 2048.0,
+        ),
+    ] {
+        let size = wgpu::Extent3d {
+            width: 8,
+            height: 8,
+            depth_or_array_layers: 1,
+        };
+        // A new texture is clear.
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let held = GpuTexture::of_wgpu(s.clone(), texture.clone()).expect("the host's");
+        let shown = TextureSignal::Display {
+            signal,
+            dither: Dither::None,
+        };
+        held.write_at(image, &shown).expect("written");
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256 * 8,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(8),
+                },
+            },
+            size,
+        );
+        queue.submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| {
+            r.expect("mapped");
+        });
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .expect("waited");
+        let bytes = buffer.slice(..).get_mapped_range().expect("read");
+        for (x, y) in (0..8).flat_map(|y| (0..8).map(move |x| (x, y))) {
+            let got: [f32; 4] = std::array::from_fn(|c| match format {
+                // Grey, so blue and red in either order read alike.
+                wgpu::TextureFormat::Bgra8Unorm => {
+                    f32::from(bytes[y as usize * 256 + x as usize * 4 + c]) / 255.0
+                }
+                _ => {
+                    let o = y as usize * 256 + x as usize * 8 + c * 2;
+                    f32::from(half::f16::from_le_bytes([bytes[o], bytes[o + 1]]))
+                }
+            });
+            let inside = x >= at.x && y >= at.y && x < at.right() && y < at.bottom();
+            let want = if inside { want } else { [0.0; 4] };
+            for (g, w) in got.iter().zip(want) {
+                assert!(
+                    (g - w).abs() <= within,
+                    "{format:?} at {x},{y}: {got:?} for {want:?}"
+                );
+            }
+        }
+    }
 }
