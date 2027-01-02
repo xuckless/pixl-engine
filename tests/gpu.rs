@@ -2211,6 +2211,36 @@ fn master_and_tone_ports_hold_parity() {
     check_cases(&s, case_master());
 }
 
+/// A session compiles a chain of the pixel kernels a grade runs until the whole
+/// one is there, so which a render takes depends on what came before it: the
+/// picture may not.
+#[test]
+fn a_chain_of_some_kernels_is_the_whole_one() {
+    let (Some(small), Some(whole)) = (open(), open()) else {
+        return;
+    };
+    whole.prepare(&Threads::Scoped(8)).unwrap();
+    let mut cases = case_grades();
+    cases.extend(case_master());
+    for (name, graph) in cases {
+        let [some, all] = [&small, &whole].map(|s| {
+            let request = request_at(graph.clone(), on(s), Time::ZERO);
+            let report = pixl_engine::graph::render(request).unwrap();
+            let samples = match &report.outputs[0].1 {
+                Value::Image(image) => match &image.rgb {
+                    Pixels::Cpu(samples) => samples.clone(),
+                    Pixels::Gpu(_) => panic!("{name}: left on the device"),
+                },
+                Value::Plane(plane) => plane.data.clone(),
+                // A measurement, made of the same pictures.
+                _ => Vec::new(),
+            };
+            samples.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        });
+        assert!(some == all, "{name}");
+    }
+}
+
 #[test]
 fn grade_ops_hold_parity() {
     let Some(s) = open() else { return };

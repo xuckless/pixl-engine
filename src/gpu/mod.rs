@@ -480,6 +480,14 @@ impl Kernel {
         Kernel::SmoothField,
     ];
 
+    /// Every kernel, as a chain's [`Kernel::bit`]s.
+    pub(crate) const EVERY: u128 = u128::MAX >> (128 - Kernel::ALL.len());
+
+    /// Its own bit in a set of kernels.
+    pub(crate) fn bit(self) -> u128 {
+        1 << self.index()
+    }
+
     /// Its place in [`Kernel::ALL`].
     pub(crate) fn index(self) -> usize {
         Kernel::ALL.iter().position(|k| *k == self).unwrap_or(0)

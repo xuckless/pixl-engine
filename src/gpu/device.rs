@@ -736,6 +736,8 @@ struct Chain {
     pixels: u32,
     /// What its records touch of the scratch.
     spans: Vec<Span>,
+    /// The kernels its records run ([`super::Kernel::bit`]).
+    kernels: u128,
     names: Vec<&'static str>,
     words: Vec<u32>,
 }
@@ -1633,7 +1635,7 @@ impl Recorder {
         let binds = self.grade_binds(&chain.on, chain.from.as_ref().map(|(b, _)| &**b));
         self.queue(
             Family::Grade,
-            self.session.dev.pipelines.chain()?.clone(),
+            self.session.dev.pipelines.chain(chain.kernels)?,
             format_args!("chain {:?}", chain.names),
             &words,
             binds,
@@ -1675,12 +1677,14 @@ impl Recorder {
                             from: None,
                             pixels,
                             spans: Vec::new(),
+                            kernels: 0,
                             names: Vec::new(),
                             words: Vec::new(),
                         }
                     }
                 };
                 chain.spans.extend(spans);
+                chain.kernels |= step.kernel.bit();
                 chain.names.push(step.kernel.name());
                 let record = [
                     step.kernel.index() as u32,
@@ -1752,6 +1756,7 @@ impl Recorder {
                 from: Some((source.clone(), alpha)),
                 pixels,
                 spans: Vec::new(),
+                kernels: 0,
                 names: Vec::new(),
                 words: Vec::new(),
             }));
@@ -2136,7 +2141,10 @@ pub(crate) mod tests {
     fn the_kernels_parse_and_validate() {
         use wgpu::naga;
         let modules = [
-            ("grade".to_string(), super::spec::grade_module()),
+            (
+                "grade".to_string(),
+                super::spec::grade_module(super::Kernel::EVERY),
+            ),
             ("card".to_string(), super::super::card::WGSL.to_string()),
         ]
         .into_iter()

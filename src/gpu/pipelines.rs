@@ -28,10 +28,13 @@ pub(super) struct Pipelines {
     device: wgpu::Device,
     adapter: String,
     pub layouts: Layouts,
-    /// The grade family's one module, and the pipelines of its entry points: the
+    /// The grade family's module, and the pipelines of its entry points: the
     /// chain that runs its pixel kernels, and each grid kernel ([`Kernel::way`]).
     grade: OnceLock<wgpu::ShaderModule>,
     chain: Slot<wgpu::ComputePipeline>,
+    /// Chains of some of the pixel kernels ([`Kernel::bit`]), for the renders
+    /// before the whole one is there, which takes the driver seconds.
+    chains: Mutex<Vec<(u128, Arc<Slot<wgpu::ComputePipeline>>)>>,
     grids: Vec<(Kernel, Slot<wgpu::ComputePipeline>)>,
     /// Each build of each graph spec, its entry points, in [`GRAPH_SPECS`]'
     /// order.
@@ -55,6 +58,7 @@ impl Pipelines {
             layouts,
             grade: OnceLock::new(),
             chain: OnceLock::new(),
+            chains: Mutex::new(Vec::new()),
             grids: Kernel::ALL
                 .into_iter()
                 .filter(|k| k.way() == Way::Grid)
@@ -146,7 +150,7 @@ impl Pipelines {
         name: &str,
     ) -> Result<&'a wgpu::ComputePipeline, PixlError> {
         self.built(slot, || {
-            let source = spec::grade_module();
+            let source = spec::grade_module(Kernel::EVERY);
             let label = "pixl grade";
             let module = self.grade.get_or_init(|| self.module(&source, label));
             self.entries(&self.layouts.grade, (module, &source, label), &[name])?
@@ -155,8 +159,40 @@ impl Pipelines {
         })
     }
 
-    pub(super) fn chain(&self) -> Result<&wgpu::ComputePipeline, PixlError> {
+    fn whole_chain(&self) -> Result<&wgpu::ComputePipeline, PixlError> {
         self.of_grade(&self.chain, "chain")
+    }
+
+    /// A chain that holds `kernels`: one that is there, the whole before one of
+    /// some, or one of just these. Each makes the same bits
+    /// (`a_chain_of_some_kernels_is_the_whole_one`).
+    pub(super) fn chain(&self, kernels: u128) -> Result<wgpu::ComputePipeline, PixlError> {
+        if self.chain.get().is_some() {
+            return self.whole_chain().cloned();
+        }
+        let slot = {
+            let mut chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+            let held = chains.iter().find(|(has, slot)| {
+                *has == kernels || has & kernels == kernels && slot.get().is_some()
+            });
+            match held {
+                Some((_, slot)) => slot.clone(),
+                None => {
+                    let slot = Arc::new(OnceLock::new());
+                    chains.push((kernels, slot.clone()));
+                    slot
+                }
+            }
+        };
+        self.built(&slot, || {
+            let source = spec::grade_module(kernels);
+            let label = "pixl chain";
+            let module = self.module(&source, label);
+            self.entries(&self.layouts.grade, (&module, &source, label), &["chain"])?
+                .pop()
+                .ok_or_else(|| PixlError::invariant("gpu", "no pipeline chain"))
+        })
+        .cloned()
     }
 
     pub(super) fn grid(&self, kernel: Kernel) -> Result<&wgpu::ComputePipeline, PixlError> {
@@ -240,7 +276,7 @@ impl Pipelines {
             1,
             threads,
             |each, (): &mut (), _| match *each {
-                Each::Chain => self.chain().map(drop),
+                Each::Chain => self.whole_chain().map(drop),
                 Each::Grid(k) => self.grid(k).map(drop),
                 Each::Spec(n, k) => self.of_spec(n, k).map(drop),
                 Each::Card => self.card().map(drop),

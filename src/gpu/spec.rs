@@ -2678,11 +2678,11 @@ pub(crate) const CHAIN_HEADER: u32 = 4;
 pub(crate) const RECORD_HEADER: u32 = 3;
 
 /// The chain's entry point: a pixel read once, every record run on it in
-/// order through the kernels' table, the pixel written once.
-fn chain_entry() -> String {
+/// order through the table of `kernels`' pixel kernels, the pixel written once.
+fn chain_entry(kernels: u128) -> String {
     let cases: String = Kernel::ALL
         .iter()
-        .filter(|k| matches!(k.way(), Way::Pixel(_)))
+        .filter(|k| matches!(k.way(), Way::Pixel(_)) && kernels & k.bit() != 0)
         .map(|k| format!("            case {}u: {{ {}(i); }}\n", k.index(), k.name()))
         .collect();
     format!(
@@ -2725,8 +2725,8 @@ fn chain(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups)
 /// body, the guard, Dehaze, the local Laplacian and the ops that read past a
 /// pixel (whose words their own planners pack: `dehaze.rs`, `laplacian.rs`,
 /// `spatial.rs`), then the chain that runs the
-/// pixel kernels.
-pub(crate) fn grade_module() -> String {
+/// pixel kernels of `kernels` ([`Kernel::bit`]).
+pub(crate) fn grade_module(kernels: u128) -> String {
     let mut s = String::from(include_str!("prelude.wgsl"));
     s.push_str(include_str!("common.wgsl"));
     s.push_str(include_str!("grade.wgsl"));
@@ -2743,7 +2743,7 @@ pub(crate) fn grade_module() -> String {
     s.push_str(include_str!("laplacian.wgsl"));
     s.push_str(include_str!("spatial.wgsl"));
     s.push_str(include_str!("smoothing.wgsl"));
-    s.push_str(&chain_entry());
+    s.push_str(&chain_entry(kernels));
     s
 }
 
