@@ -57,18 +57,22 @@ fn resize_units() -> u32 {
     return max(src_desc(0u).ch, 1u) + resize_alpha_in();
 }
 
-// Unit k (a colour channel, then the alpha) of source pixel (x, y),
-// premultiplied.
-fn resize_src(x: i32, y: i32, k: u32) -> f32 {
+// Source pixel (x, y) premultiplied, unit by unit: its colour channels, then
+// the alpha; the lanes past `resize_units()` are 0.
+fn resize_src(x: i32, y: i32) -> vec4<f32> {
     let ch = max(src_desc(0u).ch, 1u);
     var a = 1.0;
     if (resize_alpha_in() == 1u) {
         a = src_alpha(0u, x, y);
     }
-    if (k == ch) {
-        return a;
+    var v = vec4<f32>(0.0);
+    for (var c = 0u; c < ch; c++) {
+        v[c] = src_sample(0u, x, y, c) * a;
     }
-    return src_sample(0u, x, y, k) * a;
+    if (resize_alpha_in() == 1u) {
+        v[ch] = a;
+    }
+    return v;
 }
 
 // The taps of output position `o` on an axis from `n_in` to `n_out`:
@@ -114,33 +118,40 @@ fn pass_x(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups
     let x = d.x + i32(ox);
     let y = s.y + i32(row);
     let units = resize_units();
-    for (var k = 0u; k < units; k++) {
-        var v = 0.0;
-        if (resize_dst_w() == resize_src_w()) {
-            v = resize_src(x, y, k);
-        } else {
-            let t = resize_taps(x, resize_src_w(), resize_dst_w());
-            var sum = 0.0;
-            for (var sx = t.first; sx < t.end; sx++) {
-                sum += resize_weight(t, sx);
-            }
-            for (var sx = t.first; sx < t.end; sx++) {
-                let w = select(resize_weight(t, sx), resize_weight(t, sx) / sum, sum != 0.0);
-                v += w * resize_src(sx, y, k);
-            }
+    var v = vec4<f32>(0.0);
+    if (resize_dst_w() == resize_src_w()) {
+        v = resize_src(x, y);
+    } else {
+        let t = resize_taps(x, resize_src_w(), resize_dst_w());
+        var sum = 0.0;
+        for (var sx = t.first; sx < t.end; sx++) {
+            sum += resize_weight(t, sx);
         }
-        tmp[i * units + k] = v;
+        for (var sx = t.first; sx < t.end; sx++) {
+            let raw = resize_weight(t, sx);
+            let w = select(raw, raw / sum, sum != 0.0);
+            v += w * resize_src(sx, y);
+        }
+    }
+    for (var k = 0u; k < units; k++) {
+        tmp[i * units + k] = v[k];
     }
 }
 
-// The scratch's unit k at output column `ox` and source row `sy`: 0 for a
+// The scratch's units at output column `ox` and source row `sy`: 0 for a
 // row the source buffer does not hold.
-fn resize_tmp(ox: u32, sy: i32, k: u32) -> f32 {
+fn resize_tmp(ox: u32, sy: i32) -> vec4<f32> {
     let s = src_desc(0u);
+    var v = vec4<f32>(0.0);
     if (sy < s.y || sy >= s.y + i32(s.h)) {
-        return 0.0;
+        return v;
     }
-    return tmp[(u32(sy - s.y) * out_desc().w + ox) * resize_units() + k];
+    let units = resize_units();
+    let at = (u32(sy - s.y) * out_desc().w + ox) * units;
+    for (var k = 0u; k < units; k++) {
+        v[k] = tmp[at + k];
+    }
+    return v;
 }
 
 @compute @workgroup_size(256)
@@ -154,23 +165,20 @@ fn pass_y(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups
     let y = d.y + i32(i / d.w);
     let units = resize_units();
     let ch = units - resize_alpha_in();
-    var v: array<f32, 4>;
-    for (var k = 0u; k < units; k++) {
-        var acc = 0.0;
-        if (resize_dst_h() == resize_src_h()) {
-            acc = resize_tmp(ox, y, k);
-        } else {
-            let t = resize_taps(y, resize_src_h(), resize_dst_h());
-            var sum = 0.0;
-            for (var sy = t.first; sy < t.end; sy++) {
-                sum += resize_weight(t, sy);
-            }
-            for (var sy = t.first; sy < t.end; sy++) {
-                let w = select(resize_weight(t, sy), resize_weight(t, sy) / sum, sum != 0.0);
-                acc += w * resize_tmp(ox, sy, k);
-            }
+    var v = vec4<f32>(0.0);
+    if (resize_dst_h() == resize_src_h()) {
+        v = resize_tmp(ox, y);
+    } else {
+        let t = resize_taps(y, resize_src_h(), resize_dst_h());
+        var sum = 0.0;
+        for (var sy = t.first; sy < t.end; sy++) {
+            sum += resize_weight(t, sy);
         }
-        v[k] = acc;
+        for (var sy = t.first; sy < t.end; sy++) {
+            let raw = resize_weight(t, sy);
+            let w = select(raw, raw / sum, sum != 0.0);
+            v += w * resize_tmp(ox, sy);
+        }
     }
     if (resize_alpha_in() == 1u) {
         let a = v[ch];
