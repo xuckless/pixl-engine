@@ -15,8 +15,8 @@ use super::kernels::{
     Upload, Words, blend_words, over, painted, placed, step, table, words,
 };
 use super::spec::{
-    DEEP_FLATTEN, Pack, SCENE, SCENE_CLEAR, SCENE_EXPAND, SCENE_MIPS, SCENE_POINTS, SCENE_RECORDS,
-    SCENE_RESOLVE, SCENE_TEXELS,
+    DEEP_FLATTEN, Pack, SCENE, SCENE_CLEAR, SCENE_EXPAND, SCENE_FILL, SCENE_MIPS, SCENE_POINTS,
+    SCENE_RECORDS, SCENE_RESOLVE, SCENE_TEXELS,
 };
 use crate::error::PixlError;
 use crate::graph::cache::NodeKey;
@@ -200,6 +200,9 @@ fn fields(
         .f("weight", weight)
         .f("empty", empty)
         .u("across", view.across)
+        .u("left", view.tiles[0])
+        .u("top", view.tiles[1])
+        .u("span", view.tiles[2] - view.tiles[0])
         .u("lights", view.lights)
         .u("lists", view.lists)
         .u("boxes", view.boxes)
@@ -242,9 +245,10 @@ fn fields(
         )
 }
 
-/// The threads that draw `view`, `height` pixels high: every pixel of its tiles.
-fn threads(view: &DeviceView, height: u32) -> usize {
-    (view.across * height.div_ceil(TILE) * TILE * TILE) as usize
+/// The threads that draw `view`: every pixel of its tiles.
+fn threads(view: &DeviceView) -> usize {
+    let [left, top, right, bottom] = view.tiles;
+    ((right - left) * (bottom - top) * TILE * TILE) as usize
 }
 
 /// The materials, a view's buffer and the faces' table, as `SCENE` binds
@@ -327,22 +331,40 @@ fn maps(
                 stride,
             }));
         }
-        work.steps.push(over(
-            threads(view, size),
-            &SCENE,
-            drawn.clone(),
-            sources(buf, tables),
-            fields(
-                scene,
-                view,
-                &[[0.5; 2]],
-                Write::Map { first },
-                1.0,
-                shadows,
-                card.map(|_| planes),
-                (Finish::Kept, None),
-            ),
-        )?);
+        // What no caster reaches is filled; the kernel takes the rest.
+        let [left, top, right, bottom] = view.tiles.map(|t| (t * TILE).min(size));
+        let outside = square - u64::from(right - left) * u64::from(bottom - top);
+        if outside > 0 {
+            let fields = SCENE_FILL
+                .pack()
+                .u("first", first)
+                .u("size", size)
+                .u("x0", left)
+                .u("y0", top)
+                .u("x1", right)
+                .u("y1", bottom)
+                .f("empty", f32::MAX);
+            // A map's texels fit a GPU word's count.
+            let n = outside as usize;
+            let none = [None, None, None];
+            work.steps
+                .push(over(n, &SCENE_FILL, drawn.clone(), none, fields)?);
+        }
+        let n = threads(view);
+        if n > 0 {
+            let how = Write::Map { first };
+            let planes = card.map(|_| planes);
+            let end = (Finish::Kept, None);
+            let taps = &[[0.5; 2]];
+            let fields = fields(scene, view, taps, how, 1.0, shadows, planes, end);
+            work.steps.push(over(
+                n,
+                &SCENE,
+                drawn.clone(),
+                sources(buf, tables),
+                fields,
+            )?);
+        }
     }
     if let Some(key) = key {
         let save = Buf::Work(work.buffers.len());
@@ -833,7 +855,7 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                     let end = if last { finish } else { Finish::Kept };
                     let end = (end, Some(taken));
                     let fields = fields(&on, view, taps, how, weight, shadows, held, end);
-                    let n = threads(view, cx.out.height);
+                    let n = threads(view);
                     work.steps.push(over(
                         n,
                         &SCENE,
@@ -997,7 +1019,7 @@ pub(crate) fn scene_depth(d: &SceneDepth, cx: &GpuCx) -> Result<GpuKernel, PixlE
     for (view, buf) in on.views.iter().zip(&bufs) {
         let (at, end) = (&on.offsets, (Finish::Kept, None));
         let fields = fields(&on, view, at, how, 1.0, Shadows::None, None, end);
-        let n = threads(view, cx.out.height);
+        let n = threads(view);
         work.steps
             .push(over(n, &SCENE, Buf::Output, sources(buf, &tables), fields)?);
     }

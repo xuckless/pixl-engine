@@ -2137,6 +2137,9 @@ pub(crate) struct DeviceView {
     /// Where the three ways for the background begin.
     pub rays: u32,
     pub across: u32,
+    /// The tiles its dispatch takes, `[left, top, right, bottom]`: all of
+    /// them, and of a shadow map those [`covered`].
+    pub tiles: [u32; 4],
     pub perspective: bool,
     pub to_eye: [f32; 3],
     /// Where the card draws part of it: its records follow the `len` words,
@@ -2336,7 +2339,7 @@ pub(crate) fn device(
         .filter(|_| !held.maps)
         .map(|p| {
             cancel.check(field)?;
-            device_view(
+            let view = device_view(
                 &casters,
                 &mats,
                 &meshed,
@@ -2348,7 +2351,11 @@ pub(crate) fn device(
                 threads,
                 most,
                 field,
-            )
+            )?;
+            Ok(DeviceView {
+                tiles: covered(&casters, p, square.width),
+                ..view
+            })
         })
         .collect::<Result<Vec<DeviceView>, PixlError>>()?;
     let meshes = views
@@ -2563,6 +2570,42 @@ fn device_card<T>(
         z,
         near: if p.perspective { near as f32 } else { 0.0 },
     }
+}
+
+/// The tiles of a `size` × `size` map through `p` that a caster's box reaches,
+/// as `[left, top, right, bottom]`, a texel to spare: no other tile lists a
+/// triangle or has one marked by the card. All of them where a box reaches
+/// behind the near plane of a perspective view; none where the boxes lie off
+/// the map.
+fn covered(casters: &[Draw], p: &Projector, size: u32) -> [u32; 4] {
+    let all = size.div_ceil(TILE);
+    let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for (world, .., [from, to]) in casters {
+        let to_view = mul(&p.view, world);
+        for k in 0..8 {
+            let at = [0, 1, 2].map(|c| if k >> c & 1 == 0 { from[c] } else { to[c] });
+            let v = point(&to_view, at);
+            let depth = -v[2];
+            if p.perspective && (depth.is_nan() || depth < p.near) {
+                return [0, 0, all, all];
+            }
+            let (xy, ..) = p.project(v);
+            low = [0, 1].map(|c| low[c].min(xy[c]));
+            high = [0, 1].map(|c| high[c].max(xy[c]));
+        }
+    }
+    let side = f64::from(size);
+    let first = low.map(|v| (v - 1.0).floor().clamp(0.0, side) as u32);
+    let past = high.map(|v| (v + 1.0).ceil().clamp(0.0, side) as u32);
+    if first[0] >= past[0] || first[1] >= past[1] {
+        return [0; 4];
+    }
+    [
+        first[0] / TILE,
+        first[1] / TILE,
+        past[0].div_ceil(TILE),
+        past[1].div_ceil(TILE),
+    ]
 }
 
 /// A side of the blocks of texels the device marks as clear or not
@@ -2987,6 +3030,7 @@ fn device_view<T: Sync>(
     };
     let rays = (end + ways) as u32;
     Ok(DeviceView {
+        tiles: [0, 0, across, rect.height.div_ceil(TILE)],
         len: end + tail.len(),
         head,
         tail,

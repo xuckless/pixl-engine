@@ -967,14 +967,16 @@ fn scene_write(i: u32, sum: vec4<f32>) {
     put_alpha(i, a);
 }
 
-// Thread `t`'s pixel, from the rectangle's corner: a tile's 256 threads take its
+// Thread `t`'s pixel, from the rectangle's corner: the dispatch takes the tiles
+// from (`scene_left()`, `scene_top()`), `scene_span()` a row, and a tile's 256
+// threads take its
 // pixels in blocks of 8 by 4, so the threads a device runs as one see the same
 // few triangles.
 fn scene_pixel(t: u32) -> vec2<u32> {
     let tile = t / (SCENE_TILE * SCENE_TILE);
     let k = t % (SCENE_TILE * SCENE_TILE);
     let inner = vec2<u32>((k & 7u) | ((k >> 2u) & 8u), ((k >> 3u) & 3u) | ((k >> 4u) & 12u));
-    return vec2<u32>(tile % scene_across(), tile / scene_across()) * SCENE_TILE + inner;
+    return vec2<u32>(scene_left() + tile % scene_span(), scene_top() + tile / scene_span()) * SCENE_TILE + inner;
 }
 
 fn body(t: u32, _x: i32, _y: i32) {

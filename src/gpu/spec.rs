@@ -2659,6 +2659,11 @@ pub(crate) static SCENE: OpSpec = OpSpec {
         field("weight", FieldKind::F32),
         field("empty", FieldKind::F32),
         field("across", FieldKind::U32),
+        // The tiles the dispatch takes: the first, across and down, and how
+        // many a row.
+        field("left", FieldKind::U32),
+        field("top", FieldKind::U32),
+        field("span", FieldKind::U32),
         field("lights", FieldKind::U32),
         field("lists", FieldKind::U32),
         field("boxes", FieldKind::U32),
@@ -2805,6 +2810,24 @@ pub(crate) static SCENE_CLEAR: OpSpec = OpSpec {
     parity: ParityClass::Pointwise,
 };
 
+/// A shadow map's texels that no caster reaches, in the scratch
+/// (`raster::covered`). `SceneRender`.
+pub(crate) static SCENE_FILL: OpSpec = OpSpec {
+    name: "scene_fill",
+    template: Template::Pointwise,
+    body: include_str!("ops/scene_fill.wgsl"),
+    fields: &[
+        field("first", FieldKind::U32),
+        field("size", FieldKind::U32),
+        field("x0", FieldKind::U32),
+        field("y0", FieldKind::U32),
+        field("x1", FieldKind::U32),
+        field("y1", FieldKind::U32),
+        field("empty", FieldKind::F32),
+    ],
+    parity: ParityClass::Exact,
+};
+
 /// A drawn scene as an image: divided by its alpha when premultiplied, times
 /// the exposure, its peak counted. `SceneRender`.
 pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
@@ -2820,7 +2843,7 @@ pub(crate) static SCENE_RESOLVE: OpSpec = OpSpec {
 };
 
 /// Every spec of the graph family; each compiles as its own module.
-pub(crate) static GRAPH_SPECS: [&OpSpec; 86] = [
+pub(crate) static GRAPH_SPECS: [&OpSpec; 87] = [
     &CUT,
     &MOVED,
     &PATCH,
@@ -2904,6 +2927,7 @@ pub(crate) static GRAPH_SPECS: [&OpSpec; 86] = [
     &SCENE_RESOLVE,
     &SCENE_TEXELS,
     &SCENE_CLEAR,
+    &SCENE_FILL,
     &SCENE_MIPS,
     &BOXES,
     &SVG_FILTER,
