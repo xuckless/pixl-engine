@@ -1008,7 +1008,9 @@ impl Exec {
                     self.rec.stamp(Layer {
                         on: &dst.buffer,
                         head: desc(out, dst.shape.layout, field)?,
-                        base: base.map(|k| source(&Buf::Input(k))).transpose()?,
+                        // Only the run's first layer starts it: a later run
+                        // of the same node lies on what this one drew.
+                        base: base.take().map(|k| source(&Buf::Input(k))).transpose()?,
                         from: source(&s.from)?,
                         mask: s.mask.as_ref().map(source).transpose()?,
                         record: &s.record,

@@ -786,6 +786,7 @@ are the one keyframe conversion.
 | `AlphaToPlane`, `LumaToPlane`, `Matrix4` | Image → Plane; → Transform | none; `matrix` | rect |
 | `BlendRange` | Image → Plane | `space`, `weights`, `range`: Photoshop's Blend If for one channel of a picture; a clear pixel shows in full | rect |
 | `Boxes` | Image `under` (optional) → Image | `width`, `height`, `boxes`: rounded boxes, borders and drop shadows by formula (below) | rect |
+| `Sprites` | `under` Image?, `pictures` Image… → Image | `width`, `height`, `resampler`, `sprites` (`picture`, `part`, `transform`, `opacity` each) | `under`: rect; pictures: Whole |
 | `SetAlpha` | Image (+ `plane`) → Image | none: the plane as the picture's alpha, or opaque without one | rect |
 | `Mix` | Image `under`, Image `over` (+ `mask`) → Image | `opacity`: `under` moved toward `over` by `w = opacity × mask`, colour and alpha, premultiplied | rect |
 | `AudioSource` | → Audio | `key`, `window` | block `[at, at+span.duration)` |
@@ -829,6 +830,29 @@ The CPU bins boxes to bands of 32 rows and visits only each box's own pixels.
 The GPU lays every 32 × 32 tile of the output from one table (`tpl_tiles.wgsl`),
 in f32, held to `Warp`'s bar. A render whose boxes touch more than 2²⁴ tiles
 between them is refused by `boxes`.
+`Sprites` lays pictures at many places as one node: bit for bit, on the CPU,
+what a `Place` then a `Composite` (Normal, the sprite's `opacity`) of each in
+order makes over `under`, or over nothing.
+
+- `picture` numbers the edges of `pictures` from 0, refused past them by
+  `sprites[i].picture`. `part` is the part of that picture's canvas drawn (an
+  atlas cell), as a `Crop` of it first; its top left is the point (0, 0) that
+  `transform` maps. `null` is the whole picture.
+- `transform` is `[a, b, c, d, e, f]`: `x' = a x + c y + e`,
+  `y' = b x + d y + f`, canvas pixels to canvas pixels, finite and invertible;
+  at the identity the samples are copied. `opacity` is `0..=1`.
+- The picture is `width` x `height` and always has an alpha plane; what falls
+  outside is not drawn. Lengths and parts follow `RenderRequest::scale` as
+  `Place`'s placement and `Crop`'s rectangle do.
+- Its channels are `under`'s, else the first drawn sprite's. Grey on colour is
+  three equal channels; colour on grey is refused by `sprites[i].picture`.
+- A sprite at opacity 0, or outside what is asked, costs nothing. The CPU bins
+  the sprites to rows of 32 pixels and lays each row's in order, a row a unit of
+  work.
+- On the GPU its sprites are layers of the run of stamps (below), with the same
+  parity. A grey picture on colour has no kernel. A run binds few pictures, so
+  sprites that alternate between many take a dispatch at each change past them:
+  an atlas (many parts of one picture) takes one.
 
 `Glow` and `LightRays` screen their light over linear samples: `1 − (1 − x)(1 − y)`
 while neither passes 1 and `max(x, y)` above it, so a highlight is never
@@ -1331,7 +1355,9 @@ counters come back with whatever is read next, never on their own.
   another, are one dispatch, whatever they lay: the records are binned by
   32-pixel tiles, order kept, and each pixel's running colour stays in a
   register from layer to layer. The taps and the source-over are `Place`'s and
-  `Composite`'s own, so the bits are theirs. A run reads at most six pictures
+  `Composite`'s own, so the bits are theirs. A `Sprites` node's sprites are
+  records of the same kernel, each from its picture; a part is the taps' box,
+  and outside it reads clear. A run reads at most six pictures
   and planes (`STAMP_SOURCES`: with its words and the picture it draws on,
   WebGPU's eight storage buffers a stage), one read by several layers counted
   once; a seventh begins another run. Packing sources into one buffer by a copy
@@ -1457,6 +1483,7 @@ case of theirs has run.
 | MeshWarp, Displacement | `mesh_warp`, `displacement`, sampler `BilinearClamp` | Warp |
 | CornerPin, PlaneOffset | `corner_pin` (`BilinearTransparent`), `plane_offset` (`BilinearZero`) | Warp |
 | Resample | Resize (Nearest, Bilinear, CatmullRom, Lanczos3; `Ai` is `None`) | Warp |
+| Sprites | a `stamps` record a sprite, after a clear where there is no `under` | Warp; Pointwise for a picture read at the pixel |
 | GradeProbe | GradeOps' runner as far as the plane: a group's mask cut out, or the qualifier's key written into the picture and cut | as GradeOps |
 | GradeOps, Adjustment | the grade family, every op. `plan.rs` plans a stage's ops one after another as pixel and grid kernels: the pointwise ops (`grade.wgsl`, `lut.wgsl`, `effects.wgsl`), the ops that read past a pixel, Qualifier, Denoise and the ICtCp bands (`spatial.rs`, `spatial.wgsl`; GaussianBlur and HighPass take the picture's three channels in one pass a direction), Dehaze and the local Laplacian (their own files; Dehaze's box means, which the tone ops, the Qualifier, the glows, local contrast and smoothing share, are exact 96-bit sums, along rows by `box_rows`, a group to a run summed by prefix as PlaneFeather's are, then down columns by `box_runs`, a thread to a run, with the guided filter's four planes, then two, in one dispatch a direction; the patch minimum's threads lie along rows in both directions), adjustment smoothing (`smoothing.wgsl`: the op's change through the same guided filter on frame-anchored cells). A stage may stand in any space PIXL defines, log and PQ/HLG among them (`move_through`); a caller's ICC profile goes through Little CMS and is refused. Denoise's noise, when not held, is measured by the device as far as order statistics: for each 32 px tile (the whole rectangle when none counts) the key's exact mean and each band's median |d| (the exact sample, found a byte at a time from its bits by counting), and only those are read back, for the CPU's code to choose the bins and flat tiles from. With a render cache the curves are kept under the picture's key, the grade (a single Denoise's strengths and details left out) and the rectangle, so dragging the strength reads nothing back; a node with a mask input keeps none. Dehaze's light, when not held, is chosen by the CPU's code from a list the device makes: the dark channel and its patch minimum (exact minima by order key, one zero), a histogram of the keys' top 16 bits, and every pixel at or above the cut's bucket (four times what the light takes, at least 65,536 entries), which is all that is read back; where more reach the cut (a flat sky) the picture is read instead, a second wait, and the line says so. With a render cache a `GradeOps`, an `Adjustment` and a masked group each keep that light under the input and what is done to it before the op, so a drag of the op or of a later one reads nothing back; and it keeps its picture before the op that changed since the last render (where the ops before it read past their pixel), under the same key, and starts there the next time (`Cuts`, its report: "the cache kept"). Not where an op before it pauses for a measurement (a local Laplacian base, an unkept light or noise) or counts for its line (a Qualifier, Defringe, smoothing, PerceptualHsl, Density, a counted Lut or Vignette). A masked group and a layer's own mask are the mask's nodes inlined, each by its own packer (`grading.rs`), and a `layer_mix` through the plane in the stage's space, or in the blend's. A count a line states is made on the device and read back for it. A grey image and a wand's mask are refused by their field | Pointwise; Spatial with a neighbour read; Transcendental with an ICtCp op |
 | MasterGuard | `guard.wgsl`'s mark on `before`, then its step on a copy of `image`; the pulls read once for the line. Grey is `None` | Pointwise |

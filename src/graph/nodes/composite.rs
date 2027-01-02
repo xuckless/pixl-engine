@@ -68,6 +68,23 @@ fn coverage(inputs: &Inputs, out: Rect) -> Result<Option<Arc<PlaneValue>>, PixlE
     }
 }
 
+/// One pixel of source-over (the module's formula) of `cs`, blended `bl`, by
+/// `s`, on `px` under it of alpha `ab`: the colour into `px`, the alpha
+/// returned. At `s` 0 both are the under's.
+#[inline]
+pub(crate) fn lay_over(px: &mut [f32], cs: &[f32], bl: &[f32], s: f32, ab: f32) -> f32 {
+    if s <= 0.0 {
+        return ab;
+    }
+    let a_out = s + ab * (1.0 - s);
+    if a_out > 0.0 {
+        for ((v, &cs), &bl) in px.iter_mut().zip(cs).zip(bl) {
+            *v = (s * (1.0 - ab) * cs + s * ab * bl + (1.0 - s) * ab * *v) / a_out;
+        }
+    }
+    a_out
+}
+
 /// The colour state of `over` laid on or mixed into `under` (`over`'s with no
 /// `under`): the larger headroom, unbounded if either is; scene and display
 /// are refused by `inputs`.
@@ -293,19 +310,8 @@ impl Op for Composite {
                 for (i, px) in run.chunks_exact_mut(ch_n).enumerate() {
                     let k = first + i;
                     let (s, ab) = (weight(k), ab.map_or(bare, |a| a[k]));
-                    if s <= 0.0 {
-                        a_run.push(ab);
-                        continue;
-                    }
-                    let a_out = s + ab * (1.0 - s);
-                    a_run.push(a_out);
-                    if a_out <= 0.0 {
-                        continue;
-                    }
-                    for (c, v) in px.iter_mut().enumerate() {
-                        let (cs, bl) = (src[k * ch_n + c], b[k * ch_n + c]);
-                        *v = (s * (1.0 - ab) * cs + s * ab * bl + (1.0 - s) * ab * *v) / a_out;
-                    }
+                    let at = k * ch_n..(k + 1) * ch_n;
+                    a_run.push(lay_over(px, &src[at.clone()], &b[at], s, ab));
                 }
                 a_run
             },

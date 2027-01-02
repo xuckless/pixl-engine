@@ -4267,6 +4267,88 @@ fn a_run_of_paths_uploads_only_what_moved() {
     );
 }
 
+/// `Sprites` on the device holds its parity: more pictures than one dispatch
+/// binds, so runs split in order, over a picture and over nothing, whole
+/// pictures and parts of them, copied, moved, turned and scaled. (`Nearest`
+/// is left to the CPU's own test: see `stamped_layers_are_the_placed_ones`.)
+#[test]
+fn sprites_hold_parity() {
+    use pixl_engine::graph::nodes::sprites::{Sprite, Sprites};
+    let Some(s) = open() else { return };
+    const PICTURES: u64 = 8;
+    let sprites: Vec<Sprite> = (0..60u32)
+        .map(|k| {
+            let (sin, cos) = (f64::from(k % 9) * 0.7).sin_cos();
+            let scale = 0.3 + 0.15 * f64::from(k % 5);
+            let at = [
+                f64::from(k * 29 % PW) - 10.0,
+                f64::from(k * 17 % PH) - 10.0,
+            ];
+            Sprite {
+                picture: k % PICTURES as u32,
+                part: (k % 3 == 0).then_some(Rect::new(20, 12, 31, 23)),
+                transform: match k % 4 {
+                    0 => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    1 => [1.0, 0.0, 0.0, 1.0, at[0], at[1]],
+                    _ => [
+                        scale * cos,
+                        scale * sin,
+                        -scale * sin,
+                        scale * cos,
+                        at[0] + 0.25,
+                        at[1] + 0.5,
+                    ],
+                },
+                opacity: [1.0, 0.8, 0.35][k as usize % 3],
+            }
+        })
+        .collect();
+    let mut cases = Vec::new();
+    for resampler in [
+        Resampler::Bilinear,
+        Resampler::CatmullRom,
+        Resampler::Lanczos3,
+    ] {
+        for under in [false, true] {
+            let source = |id: u64, key: String, alpha| {
+                let kind = NodeKind::PixelSource(PixelSource {
+                    key,
+                    colour: PixelColour::WorkingLinear { peak_nits: 1000.0 },
+                    range: SignalRange::Full,
+                    alpha,
+                });
+                node(id, kind, &[])
+            };
+            let mut nodes: Vec<Node> = (1..=PICTURES)
+                .map(|id| source(id, format!("p{id}"), PixelAlpha::Straight))
+                .collect();
+            let mut inputs: Vec<(&str, u64)> = (1..=PICTURES).map(|id| ("pictures", id)).collect();
+            if under {
+                nodes.push(source(20, "under".into(), PixelAlpha::None));
+                inputs.push(("under", 20));
+            }
+            let kind = NodeKind::Sprites(Sprites {
+                width: PW,
+                height: PH,
+                resampler,
+                sprites: sprites.clone(),
+            });
+            nodes.push(node(30, kind, &inputs));
+            let mut req = request_at(graph(nodes, 30), on(&s), Time::ZERO);
+            for id in 1..=PICTURES {
+                req.resources
+                    .pixels
+                    .insert(format!("p{id}"), picture(4, id as f32 * 0.4));
+            }
+            req.resources
+                .pixels
+                .insert("under".into(), picture(3, 0.5));
+            cases.push((format!("sprites_{resampler:?}_{under}"), req));
+        }
+    }
+    check_requests(cases);
+}
+
 /// With a cache, a layer is stamped the first time it is seen, made and kept
 /// the second time it stands still, and a hit the third; one that moves is
 /// stamped each time. Validation makes every layer by itself.

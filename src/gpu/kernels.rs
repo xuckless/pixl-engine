@@ -1138,25 +1138,14 @@ pub(crate) fn laid(
                 Ok(w) => w,
                 Err(why) => return Ok(GpuKernel::none(why)),
             };
-            // The placement, what its taps read (kernel, box) and its class;
-            // none for a picture read at the pixel.
+            // The placement and what its taps read (kernel, box); none for a
+            // picture read at the pixel.
             let placed = match read {
-                Some(Drawn::Stamp(Stamp { map, resampler, .. })) => {
-                    let (inv, depth, clip_on, clip) = plane_words(&map)?;
-                    let mut placement: Vec<u32> = inv
-                        .iter()
-                        .flatten()
-                        .chain(&depth)
-                        .map(|v| v.to_bits())
-                        .collect();
-                    placement.push(u32::from(clip_on));
-                    placement.extend(clip.map(f32::to_bits));
-                    let mut gather = vec![kernel_of(resampler, "resampler")?];
-                    for v in bordered(over_shape.rect) {
-                        gather.push(i32_of(v)? as u32);
-                    }
-                    Some((placement, gather))
-                }
+                Some(Drawn::Stamp(Stamp { map, resampler, .. })) => Some((
+                    map,
+                    kernel_of(resampler, "resampler")?,
+                    bordered(over_shape.rect),
+                )),
                 Some(Drawn::Paths { .. }) | None => None,
             };
             let direct = placed.is_none();
@@ -1164,23 +1153,7 @@ pub(crate) fn laid(
                 true => COMPOSITE.parity,
                 false => STAMPS.parity,
             };
-            let (mut record, gather) = placed.unwrap_or_else(|| (vec![0; 15], vec![0; 5]));
-            record.push(c.opacity.to_bits());
-            for v in [
-                area.x,
-                area.y,
-                area.right(),
-                area.bottom(),
-                frame.x,
-                frame.y,
-            ] {
-                record.push(i32_of(v)? as u32);
-            }
-            record.push(frame.width);
-            // Read at the pixel; the source's slot; masked; the mask's slot.
-            record.extend([u32::from(direct), 0, u32::from(mask.is_some()), 0]);
-            record.extend(gather);
-            record.extend(words);
+            let record = stamp_record(placed, c.opacity, area, frame, mask.is_some(), &words)?;
             // A placed picture's gathered alpha is a sum of weights, which
             // need not come to 1: only a picture read as it lies hides.
             let hides = direct
@@ -1206,6 +1179,154 @@ pub(crate) fn laid(
         },
         ..GpuWork::of(Layout::Image {
             channels: ch,
+            alpha: true,
+            colour,
+            basis: Basis::WORKING,
+        })
+    }))
+}
+
+/// A stamp's record (`tpl_stamps.wgsl`): its picture read at the pixel, or
+/// through `placed`'s map, kernel and taps' box; `area` what it may touch,
+/// `frame` what `Dissolve` counts in. Its source slots are 0.
+fn stamp_record(
+    placed: Option<(PlaneMap, u32, [i64; 4])>,
+    opacity: f32,
+    area: Rect,
+    frame: Rect,
+    masked: bool,
+    blend: &[u32],
+) -> Result<Vec<u32>, PixlError> {
+    let direct = placed.is_none();
+    let (mut record, gather) = match placed {
+        Some((map, kernel, bounds)) => {
+            let (inv, depth, clip_on, clip) = plane_words(&map)?;
+            let mut placement: Vec<u32> = inv
+                .iter()
+                .flatten()
+                .chain(&depth)
+                .map(|v| v.to_bits())
+                .collect();
+            placement.push(u32::from(clip_on));
+            placement.extend(clip.map(f32::to_bits));
+            let mut gather = vec![kernel];
+            for v in bounds {
+                gather.push(i32_of(v)? as u32);
+            }
+            (placement, gather)
+        }
+        None => (vec![0; 15], vec![0; 5]),
+    };
+    record.push(opacity.to_bits());
+    for v in [
+        area.x,
+        area.y,
+        area.right(),
+        area.bottom(),
+        frame.x,
+        frame.y,
+    ] {
+        record.push(i32_of(v)? as u32);
+    }
+    record.push(frame.width);
+    // Read at the pixel; the source's slot; masked; the mask's slot.
+    record.extend([u32::from(direct), 0, u32::from(masked), 0]);
+    record.extend(gather);
+    record.extend(blend);
+    Ok(record)
+}
+
+/// `Sprites` as a run of stamps on its picture, in order: the recorder begins
+/// another dispatch where the pictures of one pass its bindings.
+pub(crate) fn sprites(
+    n: &crate::graph::nodes::sprites::Sprites,
+    cx: &GpuCx,
+) -> Result<GpuKernel, PixlError> {
+    use crate::graph::nodes::sprites::{PICTURES, UNDER};
+    let under = cx.image(UNDER).ok();
+    let mut pictures = Vec::new();
+    for (k, (port, s)) in cx.inputs.iter().enumerate() {
+        if *port != PICTURES {
+            continue;
+        }
+        let Layout::Image {
+            channels,
+            alpha,
+            colour,
+            ..
+        } = s.layout
+        else {
+            return Err(PixlError::invariant(cx.field, "a sprite that is no image"));
+        };
+        pictures.push((k, *s, channels, alpha, colour));
+    }
+    let states: Vec<_> = pictures.iter().map(|p| (p.2, p.4)).collect();
+    let (channels, colour) = n.state(under.map(|u| (u.2, u.4)), &states)?;
+    let rects: Vec<Rect> = pictures.iter().map(|p| p.1.rect).collect();
+    let shown = n.shown(cx.plan.scale, cx.out, &rects)?;
+    if shown.iter().any(|s| pictures[s.picture].2 != channels) {
+        return Ok(GpuKernel::none(
+            "a grey over on a colour under is expanded on the CPU",
+        ));
+    }
+    let words = match blend_words(
+        &crate::color::grade::Blend::NORMAL,
+        "blend",
+        channels == 1,
+        &colour,
+    )? {
+        Ok(w) => w,
+        Err(why) => return Ok(GpuKernel::none(why)),
+    };
+    let mut steps = Vec::with_capacity(shown.len() + 1);
+    if under.is_none() {
+        // Nothing to lie on: clear, as the CPU starts.
+        let fields = SOLID.pack().v3("rgb", [0.0; 3]).f("alpha", 0.0);
+        steps.push(Step::Kernel(step(
+            &SOLID,
+            Buf::Output,
+            [None, None, None],
+            fields,
+        )?));
+    }
+    for s in shown {
+        let (k, _, _, alpha, _) = pictures[s.picture];
+        let identity = s.map.is_identity();
+        let direct = identity && s.shift == (0, 0);
+        let placed = match direct {
+            true => None,
+            false => {
+                // The same map from the picture's own pixels, so that a part
+                // is read where it lies and taps past it read clear.
+                let mut map = s.map;
+                let (x, y) = (s.shift.0 as f64, s.shift.1 as f64);
+                map.h[2] -= map.h[0] * x + map.h[1] * y;
+                map.h[5] -= map.h[3] * x + map.h[4] * y;
+                let resampler = match identity {
+                    true => crate::request::Resampler::Nearest,
+                    false => n.resampler,
+                };
+                Some((map, kernel_of(resampler, "resampler")?, bordered(s.window)))
+            }
+        };
+        let record = stamp_record(placed, s.opacity, s.area, cx.out, false, &words)?;
+        steps.push(Step::Stamp(StampStep {
+            from: Buf::Input(k),
+            mask: None,
+            record,
+            area: s.area,
+            hides: direct && s.opacity == 1.0 && !alpha,
+            parity: match direct {
+                true => COMPOSITE.parity,
+                false => STAMPS.parity,
+            },
+        }));
+    }
+    Ok(GpuKernel::Work(GpuWork {
+        onto: under.map(|u| u.0),
+        steps,
+        ..GpuWork::of(Layout::Image {
+            channels,
             alpha: true,
             colour,
             basis: Basis::WORKING,

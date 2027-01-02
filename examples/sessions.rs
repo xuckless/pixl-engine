@@ -86,6 +86,7 @@ use pixl_engine::graph::nodes::pipeline::encode_file::{OutputSignal, SdrSignal, 
 use pixl_engine::graph::nodes::pixel_source::{
     CallerPixels, PixelAlpha, PixelColour, PixelSamples, SignalRange,
 };
+use pixl_engine::graph::nodes::sprites::{Sprite, Sprites};
 use pixl_engine::graph::{
     Edit, FastPath, Frame, FrameProvider, GpuTarget, Graph, Input, Node, NodeDevice, NodeKind,
     NodeReport, Output, Placement, Rect, RenderCache, RenderReport, RenderRequest, RenderSpan,
@@ -98,8 +99,8 @@ use pixl_engine::pixl_audio::{
 use pixl_engine::{
     Between, Clip, ClipSource, ColourSpaceRef, Comp, CompLibrary, Dab, Dither, Document, FontData,
     FontFormat, FrameRate, FrameSource, GamutMap, GpuAdapter, GpuBackend, GpuSession, GpuSpec,
-    Image, Param, PixlError, Rational, RenderingIntent, Speed, Threads, Time, Timeline, Transition,
-    TransitionKind, VideoTrack,
+    Image, Param, PixlError, Rational, RenderingIntent, Resampler, Speed, Threads, Time, Timeline,
+    Transition, TransitionKind, VideoTrack,
 };
 use serde::Serialize;
 use serde_json::{Value as Json, json};
@@ -1691,8 +1692,9 @@ fn sprite_at(k: u64, i: usize) -> [f64; 3] {
     [x as f64, y as f64, 0.0]
 }
 
-/// A plain ground, then `count` placements of one small cached picture.
-fn game_2d_frames(mut host: Host, count: u64) -> Res<Ready> {
+/// The rows of a plain ground and one small cached picture, at uids
+/// [`FIRST`] and the next.
+fn game_2d_rows(host: &mut Host) -> Vec<Json> {
     let half = SPRITE as f32 / 2.0;
     let samples = (0..SPRITE * SPRITE)
         .flat_map(|p| {
@@ -1709,13 +1711,18 @@ fn game_2d_frames(mut host: Host, count: u64) -> Res<Ready> {
     host.resources
         .pixels
         .insert("sprite".into(), Arc::new(disc));
-    let mut rows = vec![
+    vec![
         json!([{"Solid": {"rect": {"x": 0, "y": 0, "width": HD[0], "height": HD[1]},
             "rgb": [0.05, 0.08, 0.12], "alpha": 1.0, "colour": {"headroom_nits": null,
             "referred": "Display", "unbounded": false}}}, []]),
         json!([{"PixelSource": {"key": "sprite", "range": "Full", "alpha": "Straight",
             "colour": {"WorkingLinear": {"peak_nits": 203.0}}}}, []]),
-    ];
+    ]
+}
+
+/// The ground, then `count` placements of the picture, a layer each.
+fn game_2d_frames(mut host: Host, count: u64) -> Res<Ready> {
+    let mut rows = game_2d_rows(&mut host);
     let mut under = FIRST;
     for k in 0..count {
         let moved = FIRST + 2 + 3 * k;
@@ -1739,17 +1746,69 @@ fn game_2d_frames(mut host: Host, count: u64) -> Res<Ready> {
     frames(host, nodes(Json::Array(rows))?, change)
 }
 
+/// The same picture with the `count` sprites one node, replaced each frame.
+fn game_2d_batched(mut host: Host, count: u64) -> Res<Ready> {
+    let uid = Uid((FIRST + 2).into());
+    let mut graph = nodes(Json::Array(game_2d_rows(&mut host)))?;
+    let moved = move |i: usize| Node {
+        uid,
+        name: String::new(),
+        kind: NodeKind::Sprites(Sprites {
+            width: HD[0],
+            height: HD[1],
+            resampler: Resampler::Bilinear,
+            sprites: (0..count)
+                .map(|k| {
+                    let [x, y, _] = sprite_at(k, i);
+                    Sprite {
+                        picture: 0,
+                        part: None,
+                        transform: [1.0, 0.0, 0.0, 1.0, x, y],
+                        opacity: 1.0,
+                    }
+                })
+                .collect(),
+        })
+        .into(),
+        curves: Vec::new(),
+        inputs: [("under", FIRST), ("pictures", FIRST + 1)]
+            .map(|(port, from)| Input {
+                port: port.into(),
+                from: Uid(from.into()),
+            })
+            .into(),
+    };
+    graph.nodes.push(moved(0));
+    graph.outputs[0].from = uid;
+    let change = Change::Edits(Arc::new(move |i| {
+        vec![Edit::ReplaceNode {
+            uid,
+            node: moved(i),
+        }]
+    }));
+    frames(host, graph, change)
+}
+
+/// How a 2D game's graph holds its sprites: what the row says after their
+/// count, and what makes it.
+const GAME_2D: [(&str, fn(Host, u64) -> Res<Ready>); 2] = [
+    ("", game_2d_frames),
+    (", one node", game_2d_batched),
+];
+
 fn game_2d(b: &mut Bench) -> Res<()> {
     for count in SPRITES {
-        for &mode in b.modes {
-            let host = b.host(mode, CACHE, resources()?);
-            b.row(
-                "game_2d",
-                format!("{count} sprites 1920x1080"),
-                mode,
-                REALTIME,
-                move || game_2d_frames(host, count),
-            );
+        for (held, make) in GAME_2D {
+            for &mode in b.modes {
+                let host = b.host(mode, CACHE, resources()?);
+                b.row(
+                    "game_2d",
+                    format!("{count} sprites{held} 1920x1080"),
+                    mode,
+                    REALTIME,
+                    move || make(host, count),
+                );
+            }
         }
     }
     Ok(())

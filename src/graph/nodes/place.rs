@@ -91,7 +91,7 @@ impl PlaneMap {
 
     /// This map between a proxy render's pictures, `scale` device pixels to
     /// a canvas pixel on the input and the output.
-    fn scaled(self, scale: Rational) -> PlaneMap {
+    pub(crate) fn scaled(self, scale: Rational) -> PlaneMap {
         let s = scale.to_f64();
         let by = [s, s, 1.0];
         PlaneMap {
@@ -129,33 +129,59 @@ impl PlaneMap {
         if self.is_identity() {
             return ImageValue::cut(img, out);
         }
+        let back = self.inverse()?;
+        warp_image(img, out, resampler, threads, move |x, y| back.at(x, y))
+    }
+
+    /// The map turned round, as [`Self::place`] samples through it.
+    pub(crate) fn inverse(&self) -> Result<Inverse, PixlError> {
         let inv = inv3(&self.h)
             .ok_or_else(|| PixlError::invalid("inputs", "the placement is singular"))?;
-        let (depth, (near, far)) = (self.depth, self.clip);
-        let far_point = ((-1e9, -1e9), (1.0, 1.0));
         // An affine map minifies alike everywhere. Where that is not at all,
         // the sampler widens nothing (with room for each pixel's rounding
         // under its 1 + 10⁻⁶), so the picture's one scale serves.
         let unit = source_at(&inv, 0.0, 0.0)
             .map(|s| s.1)
             .filter(|s| inv[6] == 0.0 && inv[7] == 0.0 && s.0.max(s.1) <= 1.0 + 0.5e-6);
-        warp_image(img, out, resampler, threads, move |x, y| {
-            let at = match unit {
-                Some(scale) => apply(&inv, x, y).map(|p| (p, scale)),
-                None => source_at(&inv, x, y),
-            };
-            match at {
-                Some(s) => {
-                    let d = depth[0] * s.0.0 + depth[1] * s.0.1 + depth[2];
-                    if (near..=far).contains(&d) {
-                        s
-                    } else {
-                        far_point
-                    }
-                }
-                None => far_point,
-            }
+        Ok(Inverse {
+            inv,
+            unit,
+            depth: self.depth,
+            clip: self.clip,
         })
+    }
+}
+
+/// From an output pixel's centre back to the point of the plane it shows.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Inverse {
+    inv: [f64; 9],
+    /// The minification everywhere, where it is one and widens nothing.
+    unit: Option<(f64, f64)>,
+    depth: [f64; 3],
+    clip: (f64, f64),
+}
+
+impl Inverse {
+    /// The source point output point `(x, y)` shows and the map's
+    /// minification per source axis there; far outside where it shows none.
+    pub(crate) fn at(&self, x: f64, y: f64) -> ((f64, f64), (f64, f64)) {
+        let far_point = ((-1e9, -1e9), (1.0, 1.0));
+        let at = match self.unit {
+            Some(scale) => apply(&self.inv, x, y).map(|p| (p, scale)),
+            None => source_at(&self.inv, x, y),
+        };
+        match at {
+            Some(s) => {
+                let d = self.depth[0] * s.0.0 + self.depth[1] * s.0.1 + self.depth[2];
+                if (self.clip.0..=self.clip.1).contains(&d) {
+                    s
+                } else {
+                    far_point
+                }
+            }
+            None => far_point,
+        }
     }
 }
 
@@ -217,6 +243,99 @@ fn source_at(inv: &[f64; 9], x: f64, y: f64) -> Option<((f64, f64), (f64, f64))>
     Some((p, (f(px.0 - p.0, py.0 - p.0), f(px.1 - p.1, py.1 - p.1))))
 }
 
+/// A picture as the sampler reads it: premultiplied, inside a one-pixel
+/// transparent border, so that the warp's edge clamp reads alpha 0.
+pub(crate) struct Bordered {
+    colour: Vec<f32>,
+    alpha: Vec<f32>,
+    ch: usize,
+    /// With the border.
+    width: usize,
+    height: usize,
+}
+
+impl Bordered {
+    /// `window` of `img`, which holds it.
+    pub(crate) fn new(
+        img: &ImageValue,
+        window: Rect,
+        threads: &crate::par::Threads,
+    ) -> Result<Bordered, PixlError> {
+        let ch = img.channels as usize;
+        let (w, h) = (window.width as usize + 2, window.height as usize + 2);
+        let mut colour = vec![0f32; w * h * ch];
+        let mut alpha = vec![0f32; w * h];
+        let rgb = img.rgb.cpu()?;
+        let a = match &img.alpha {
+            Some(a) => Some(a.cpu()?),
+            None => None,
+        };
+        // The rows inside the border, each written inside it.
+        let (inner_w, inner_h) = (window.width as usize, window.height as usize);
+        let stride = img.rect.width as usize;
+        let first_of = (window.y - img.rect.y) as usize * stride + (window.x - img.rect.x) as usize;
+        par::for_each_run_min(
+            &mut colour,
+            w * ch,
+            par::min_rows(w),
+            threads,
+            |first, run| {
+                for (k, row) in run.chunks_exact_mut(w * ch).enumerate() {
+                    let Some(y) = (first + k).checked_sub(1).filter(|&y| y < inner_h) else {
+                        continue;
+                    };
+                    for x in 0..inner_w {
+                        let (s, d) = (first_of + y * stride + x, x + 1);
+                        let av = a.map_or(1.0, |a| a[s]);
+                        for c in 0..ch {
+                            row[d * ch + c] = rgb[s * ch + c] * av;
+                        }
+                    }
+                }
+            },
+        );
+        par::for_each_run_min(&mut alpha, w, par::min_rows(w), threads, |first, run| {
+            for (k, row) in run.chunks_exact_mut(w).enumerate() {
+                let Some(y) = (first + k).checked_sub(1).filter(|&y| y < inner_h) else {
+                    continue;
+                };
+                let inner = &mut row[1..=inner_w];
+                match a {
+                    Some(a) => {
+                        let from = first_of + y * stride;
+                        inner.copy_from_slice(&a[from..from + inner_w]);
+                    }
+                    None => inner.fill(1.0),
+                }
+            }
+        });
+        Ok(Bordered {
+            colour,
+            alpha,
+            ch,
+            width: w,
+            height: h,
+        })
+    }
+
+    /// It as the sampler takes it: its first sample is a pixel left of and
+    /// above the window.
+    pub(crate) fn source(&self) -> WarpSource<'_> {
+        WarpSource {
+            colour: &self.colour,
+            alpha: Some(&self.alpha),
+            ch: self.ch,
+            rect: MaskBounds {
+                x: 0,
+                y: 0,
+                width: self.width as u32,
+                height: self.height as u32,
+            },
+            canvas: (self.width as u32, self.height as u32),
+        }
+    }
+}
+
 /// `img` resampled onto `out` through an inverse map: `map(x, y)` takes an
 /// output pixel centre (canvas pixels) to the source point it shows and the
 /// map's minification per source axis (see `crate::warp`). The source is
@@ -230,62 +349,9 @@ pub(crate) fn warp_image(
     threads: &crate::par::Threads,
     map: impl Fn(f64, f64) -> ((f64, f64), (f64, f64)) + Sync,
 ) -> Result<Arc<ImageValue>, PixlError> {
-    let ch = img.channels as usize;
     let r = img.rect;
-    let (w, h) = (r.width as usize + 2, r.height as usize + 2);
-    let mut colour = vec![0f32; w * h * ch];
-    let mut alpha = vec![0f32; w * h];
-    let rgb = img.rgb.cpu()?;
-    let a = match &img.alpha {
-        Some(a) => Some(a.cpu()?),
-        None => None,
-    };
-    // The rows inside the border, each written inside it.
-    let (inner_w, inner_h) = (r.width as usize, r.height as usize);
-    par::for_each_run_min(
-        &mut colour,
-        w * ch,
-        par::min_rows(w),
-        threads,
-        |first, run| {
-            for (k, row) in run.chunks_exact_mut(w * ch).enumerate() {
-                let Some(y) = (first + k).checked_sub(1).filter(|&y| y < inner_h) else {
-                    continue;
-                };
-                for x in 0..inner_w {
-                    let (s, d) = (y * inner_w + x, x + 1);
-                    let av = a.map_or(1.0, |a| a[s]);
-                    for c in 0..ch {
-                        row[d * ch + c] = rgb[s * ch + c] * av;
-                    }
-                }
-            }
-        },
-    );
-    par::for_each_run_min(&mut alpha, w, par::min_rows(w), threads, |first, run| {
-        for (k, row) in run.chunks_exact_mut(w).enumerate() {
-            let Some(y) = (first + k).checked_sub(1).filter(|&y| y < inner_h) else {
-                continue;
-            };
-            let inner = &mut row[1..=inner_w];
-            match a {
-                Some(a) => inner.copy_from_slice(&a[y * inner_w..(y + 1) * inner_w]),
-                None => inner.fill(1.0),
-            }
-        }
-    });
-    let source = WarpSource {
-        colour: &colour,
-        alpha: Some(&alpha),
-        ch,
-        rect: MaskBounds {
-            x: 0,
-            y: 0,
-            width: w as u32,
-            height: h as u32,
-        },
-        canvas: (w as u32, h as u32),
-    };
+    let bordered = Bordered::new(img, r, threads)?;
+    let source = bordered.source();
     let (ox, oy) = ((r.x - 1) as f64, (r.y - 1) as f64);
     let map = &map;
     let (rgb, alpha) = warp::warp(&source, (out.width, out.height), resampler, threads, || {

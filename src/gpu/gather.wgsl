@@ -1,14 +1,15 @@
 // `warp::PointSampler` at one map's point over one source, shared by the gather
 // template and the stamps: both state the source (`gather_desc()`,
 // `gather_value(i)`) and what is read of it (`gather_kernel()`, the box,
-// `alpha_in`).
+// `alpha_in`), and `gather_inside(d, x, y)`: whether a canvas pixel holds a
+// sample (a rectangle inside the source; all else reads clear).
 
 // The source (`d`, its descriptor, read once for all the taps) at a canvas
 // pixel as the warp's source holds it: channels c0..c1 premultiplied, and its
 // alpha, its plane's when `alpha_in`, 1 otherwise (premultiplying by 1 is
 // exact). Outside it all is 0, but for an alpha that is not read.
 fn gather_texel(d: Desc, x: i32, y: i32, c0: u32, c1: u32) -> vec4<f32> {
-    if (!inside(d, x, y)) {
+    if (!gather_inside(d, x, y)) {
         return vec4<f32>(0.0, 0.0, 0.0, select(1.0, 0.0, gather_alpha_in() == 1u));
     }
     let i = pixel_of(d, x, y);
@@ -147,10 +148,12 @@ fn gather_tent_group(m: vec4<f32>, c0: u32, c1: u32, out: ptr<function, vec3<f32
 // box, and what is read of them its three channels and its alpha: then none of
 // them needs a test or a clamp of its own.
 fn gather_whole(d: Desc, first: vec2<i32>, n: i32, c0: u32, c1: u32) -> bool {
-    let lo = max(vec2<i32>(d.x, d.y), vec2<i32>(gather_lo_x(), gather_lo_y()));
-    let hi = min(vec2<i32>(d.x + i32(d.w), d.y + i32(d.h)) - 1, vec2<i32>(gather_hi_x(), gather_hi_y()));
-    return gather_alpha_in() == 1u && c0 == 0u && c1 == 3u && d.ch == 3u && d.bound == 1u
-        && all(first >= lo) && all(first + n - 1 <= hi);
+    let lo = vec2<i32>(gather_lo_x(), gather_lo_y());
+    let hi = vec2<i32>(gather_hi_x(), gather_hi_y());
+    let last = first + n - 1;
+    return gather_alpha_in() == 1u && c0 == 0u && c1 == 3u && d.ch == 3u
+        && all(first >= lo) && all(last <= hi)
+        && gather_inside(d, first.x, first.y) && gather_inside(d, last.x, last.y);
 }
 
 // Texel `i` of `d`, a picture of three channels whose alpha plane, where it has

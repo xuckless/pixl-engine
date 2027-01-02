@@ -551,12 +551,14 @@ fn reembed_raster(r: &mut RasterMask, field: &str, ctx: &Ctx) -> Result<(), Pixl
 ///   so they keep their pixel size; a raster mask plane is re-embedded at
 ///   the margins over zero. The masks, vignettes and defringe edges inside an
 ///   `Adjustment` or a `GradeOps` move by the same rules.
+/// - **`Sprites`** take the new size, and each sprite's place moves by the
+///   margins.
 /// - **Layer transforms**: a `Transform3` that feeds a `Place`'s `transform`
 ///   port (and takes no parent) has its `translate` moved by the margins,
 ///   its keys too when `translate` is animated by keys.
 /// - **Pictures at the origin** (`Still`, `RasterImage`) read by anything but
-///   a `Place`'s `image` port get a `Place` through a `Transform3` of the
-///   margins inserted before those readers.
+///   a `Place`'s `image` port (or a `Sprites`' `pictures`) get a `Place`
+///   through a `Transform3` of the margins inserted before those readers.
 /// - **`Subgraph`s** are expanded inside, the same way, except a `TileImage`'s
 ///   cell (a canvas of its own): the lattice `origin` moves instead.
 ///
@@ -775,9 +777,19 @@ pub mod on_graph {
         }
     });
 
+    // Its pictures keep their own canvases; what moves is where they are laid.
+    mover!(sprites, Sprites, |p, ctx| {
+        (p.width, p.height) = (ctx.new_w, ctx.new_h);
+        for s in &mut p.sprites {
+            s.transform[4] += f64::from(ctx.left);
+            s.transform[5] += f64::from(ctx.top);
+        }
+    });
+
     /// Every node kind that states a position, and what moves it.
     const MOVERS: &[(&str, Mover)] = &[
         ("Solid", solid),
+        ("Sprites", sprites),
         ("PaintFill", paint_fill),
         ("TileImage", tile_image),
         ("PlateProof", plate_proof),
@@ -889,7 +901,8 @@ pub mod on_graph {
                 }
             }
         }
-        // Origin pictures read by anything but a Place's `image` port.
+        // Origin pictures read by anything but a Place's `image` port (or a
+        // Sprites' `pictures`, drawn in their own pixels).
         let origin: Vec<Uid> = g
             .nodes
             .iter()
@@ -899,8 +912,13 @@ pub mod on_graph {
         for from in origin {
             let loose = |n: &Node| {
                 n.inputs.iter().any(|i| i.from == from)
-                    && !(matches!(*n.kind, NodeKind::Place(_) | NodeKind::TileImage(_))
-                        && n.inputs.iter().all(|i| i.from != from || i.port == "image"))
+                    && !n.inputs.iter().filter(|i| i.from == from).all(|i| {
+                        matches!(
+                            (&*n.kind, i.port.as_str()),
+                            (NodeKind::Place(_) | NodeKind::TileImage(_), "image")
+                                | (NodeKind::Sprites(_), "pictures")
+                        )
+                    })
             };
             if !g.nodes.iter().any(loose) && !g.outputs.iter().any(|o| o.from == from) {
                 continue;

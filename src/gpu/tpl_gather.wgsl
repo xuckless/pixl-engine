@@ -98,6 +98,10 @@ fn gather_zero_pixel(i: u32, x: i32, y: i32) {
     put(i, 0u, a * (1.0 - ty) + b * ty);
 }
 
+fn gather_inside(d: Desc, x: i32, y: i32) -> bool {
+    return inside(d, x, y);
+}
+
 fn gather_desc() -> Desc {
     return src_desc(0u);
 }
