@@ -133,7 +133,7 @@ fn keys_through(
     let json = |v: serde_json::Result<Vec<u8>>| {
         v.map_err(|e| PixlError::invariant(cx.field, format!("the grade as JSON: {e}")))
     };
-    let key = |kind, payload: Vec<u8>, under| {
+    let key = |kind: &str, payload: Vec<u8>, under: NodeKey| {
         made_of(cx, cache, rect, kind, &payload, &[(0, under)])
     };
     let mut last = key("Grade.space", json(serde_json::to_vec(space))?, under);
