@@ -41,7 +41,8 @@ use crate::expr;
 use crate::gpu::exec::{Exec, Late, Resident, Slot, Transfer, validation_on};
 use crate::gpu::kernels::{
     Buf, Drawn, Filed, GpuCx, GpuKernel, GpuWork, InkJob, Inked, LEAF_KNOTS, Layout, PathInk,
-    Stamp, Step, cut, cut_layout, draws_path, grades, laid, refusal, resized, solid_layout,
+    Stamp, Step, cut, cut_layout, draws_path, grades, held_words, laid, refusal, resized,
+    solid_layout,
 };
 use crate::gpu::spec::{PATHS, ParityClass};
 use crate::held::Measured;
@@ -2469,8 +2470,6 @@ impl<'r> Run<'r> {
         // inside an octave and a pan find them.
         type Words = Result<(NodeKey, PathInk, Arc<Filed>), PixlError>;
         let mut words: Vec<Option<Words>> = std::iter::repeat_with(|| None).take(len).collect();
-        let held_words =
-            |key: &NodeKey| -> Option<Arc<Filed>> { cache?.state(key)?.downcast::<Filed>().ok() };
         // The device's executor, when the placement names one and a value read
         // here is made or lies there (a parameter's own render needs none): its
         // counters, one pair a node.
@@ -2664,10 +2663,14 @@ impl<'r> Run<'r> {
                     let (s, full) = (&stood[m], Rational::raw(1, 1));
                     let path = key_on(s.device_id, i, s, &read, None, full, None);
                     let job = InkJob::of(self.kind(i), &pcx, out, node_field(i.at.0));
-                    match job.and_then(|job| Ok((Grid::key(path, job.grid()?), job))) {
-                        Ok((key, job)) => {
+                    match job.and_then(|job| Ok((job.grid()?, job))) {
+                        Ok((grid, job)) => {
+                            let (key, held) = match cache {
+                                Some(c) => held_words(c, path, grid),
+                                None => (Grid::key(path, grid), None),
+                            };
                             of_job.push((m, key));
-                            jobs.push((job, held_words(&key)));
+                            jobs.push((job, held));
                         }
                         Err(e) => words[m] = Some(Err(e)),
                     }
@@ -3002,7 +3005,10 @@ impl<'r> Run<'r> {
                                                 .map_err(|e| under(e, &field))?;
                                             // The cache's first: a path drawn
                                             // twice shares one.
-                                            let ink = match held_words(&key) {
+                                            let ink = match cache
+                                                .and_then(|c| c.state(&key))
+                                                .and_then(|s| s.downcast::<Filed>().ok())
+                                            {
                                                 Some(first) => ink.sharing(&first),
                                                 None => {
                                                     if let Some(c) = cache {

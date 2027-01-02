@@ -162,6 +162,28 @@ impl Grid {
         ]
     }
 
+    /// Whether the words filed by it serve a picture `other` was made for.
+    pub(crate) fn holds(self, other: Grid) -> bool {
+        let end = |g: Grid, a: usize| g.first[a] + i64::from(g.count[a]);
+        (self.side, self.pixel) == (other.side, other.pixel)
+            && (0..2).all(|a| self.first[a] <= other.first[a] && end(other, a) <= end(self, a))
+    }
+
+    pub(crate) fn tiles(self) -> u64 {
+        u64::from(self.count[0]) * u64::from(self.count[1])
+    }
+
+    /// The key a path's widest words on tiles of its size are noted under.
+    pub(crate) fn widest_key(self, path: NodeKey) -> NodeKey {
+        let h = Sha256::new().chain_update(b"widest").chain_update(path.0);
+        let h = h.chain_update(self.side.to_bits().to_le_bytes());
+        NodeKey(
+            h.chain_update(self.pixel.to_bits().to_le_bytes())
+                .finalize()
+                .into(),
+        )
+    }
+
     /// The key the words of a path filed by `grid` stand under (none where the
     /// paint has no path): `path`, its node's key at no scale or rectangle,
     /// and the tiles.

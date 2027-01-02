@@ -488,6 +488,47 @@ impl Filed {
     }
 }
 
+/// The widest words of a path a cache was last asked for on tiles of one size,
+/// and their key ([`held_words`]).
+struct Widest(Grid, NodeKey);
+
+/// The words of `path` (its node's key at no scale or rectangle) that serve
+/// `grid`, and their key: those filed by it, else by a wider one, so a part of a
+/// picture files nothing the whole has. Where there are none, the key to keep
+/// them under.
+pub(crate) fn held_words(
+    cache: &RenderCache,
+    path: NodeKey,
+    grid: Option<Grid>,
+) -> (NodeKey, Option<Arc<Filed>>) {
+    let of = |key: &NodeKey| cache.state(key)?.downcast::<Filed>().ok();
+    let key = Grid::key(path, grid);
+    if let Some(filed) = of(&key) {
+        return (key, Some(filed));
+    }
+    let Some(grid) = grid else {
+        return (key, None);
+    };
+    let note = grid.widest_key(path);
+    let widest = cache.state(&note).and_then(|s| s.downcast::<Widest>().ok());
+    if let Some(w) = &widest {
+        if w.0.holds(grid)
+            && let Some(filed) = of(&w.1)
+        {
+            return (w.1, Some(filed));
+        }
+        if w.0.tiles() > grid.tiles() && of(&w.1).is_some() {
+            return (key, None);
+        }
+    }
+    cache.put_state(
+        note,
+        Arc::new(Widest(grid, key)),
+        std::mem::size_of::<Widest>(),
+    );
+    (key, None)
+}
+
 /// Layers of document paths laid on the output by the `paths` kernel, in
 /// order; a run of these on one picture is one dispatch
 /// (`device::Recorder::path`).
@@ -3821,18 +3862,15 @@ fn vector(
     // drew the path, else filed here and kept.
     let file = || job.file(cx.threads, cx.cancel, &mut Default::default());
     let filed = match cx.cache.zip(cx.own) {
-        Some((cache, own)) => {
-            let key = Grid::key(own, job.grid()?);
-            match cache.state(&key).and_then(|s| s.downcast::<Filed>().ok()) {
-                Some(held) => held,
-                None => {
-                    let filed = Arc::new(file()?);
-                    let bytes = filed.bytes();
-                    cache.put_state(key, filed.clone(), bytes);
-                    filed
-                }
+        Some((cache, own)) => match held_words(cache, own, job.grid()?) {
+            (_, Some(held)) => held,
+            (key, None) => {
+                let filed = Arc::new(file()?);
+                let bytes = filed.bytes();
+                cache.put_state(key, filed.clone(), bytes);
+                filed
             }
-        }
+        },
         None => Arc::new(file()?),
     };
     let ink = job.ink(&filed)?;
