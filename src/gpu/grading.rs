@@ -348,7 +348,9 @@ impl<'a> Grading<'a, '_> {
                 | Step::Path(_)
                 | Step::Host(_)
                 | Step::Keep(..)
-                | Step::Stow(..) => None,
+                | Step::Stow(..)
+                | Step::Load(..)
+                | Step::Save(..) => None,
             })
             .collect();
         let Some(said) = said else {
@@ -365,7 +367,9 @@ impl<'a> Grading<'a, '_> {
             | Step::Line(_)
             | Step::Write(..)
             | Step::Keep(..)
-            | Step::Stow(..) => false,
+            | Step::Stow(..)
+            | Step::Load(..)
+            | Step::Save(..) => false,
         };
         if let Some(kept) = from {
             let said = said.into_iter().filter(|line| !line.is_empty());
@@ -717,6 +721,8 @@ impl<'a> Grading<'a, '_> {
                 Step::Write(b, at, words) => Step::Write(here(b), at, words),
                 Step::Keep(b, key) => Step::Keep(here(b), key),
                 Step::Stow(b, key) => Step::Stow(here(b), key),
+                Step::Load(held, words) => Step::Load(held, words),
+                Step::Save(b, words) => Step::Save(here(b), words),
             }));
         Ok((out, shape))
     }

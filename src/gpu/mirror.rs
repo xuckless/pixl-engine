@@ -7,7 +7,8 @@
 //! Frames are little-endian: `u32 opcode, u32 length, payload` down the pipe,
 //! `u32 status, u32 length, payload` back, and only for [`Op::Hello`],
 //! [`Op::Built`] and [`Op::Read`].
-//! A batch's items are dispatches and card passes ([`super::card`]), in order.
+//! A batch's items are dispatches, card passes ([`super::card`]) and copies,
+//! in order.
 
 use std::collections::HashMap;
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -259,8 +260,8 @@ impl Pipe {
         p.bytes(params);
         p.u32(queued.len() as u32);
         for q in queued {
-            // 0 a dispatch and its pipeline, else a card pass and what it
-            // draws: 1 with tested edges, 2 with the hardware's.
+            // 0 a dispatch and its pipeline, 3 a copy, else a card pass and
+            // what it draws: 1 with tested edges, 2 with the hardware's.
             match &q.pass {
                 Pass::Compute { runs, .. } => {
                     let Some(&pipeline) = self.pipelines.get(&kernels.of(*runs)?) else {
@@ -276,6 +277,13 @@ impl Pipe {
                     Edges::Tested => 1,
                     Edges::Hardware => 2,
                 }),
+                Pass::Copy { from, to, words } => {
+                    p.u32(3);
+                    p.u32(self.id(from)?);
+                    p.u32(self.id(to)?);
+                    p.u64(words * 4);
+                    continue;
+                }
             }
             p.u32(q.binds.len() as u32);
             for buffer in &q.binds {
@@ -305,6 +313,8 @@ impl Pipe {
                     p.u64(at * 4);
                     p.u32(stride * 4);
                 }
+                // Written whole above.
+                Pass::Copy { .. } => {}
             }
         }
         self.send(Op::Batch, &p.0, &[])

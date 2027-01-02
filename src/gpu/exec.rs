@@ -145,6 +145,15 @@ mod dev {
             match self.never {}
         }
 
+        pub(crate) fn copy(
+            &mut self,
+            _: &Arc<GpuBuffer>,
+            _: &Arc<GpuBuffer>,
+            _: u64,
+        ) -> Result<(), PixlError> {
+            match self.never {}
+        }
+
         pub(crate) fn stamp(&mut self, _: Layer<'_>) -> Result<(), PixlError> {
             match self.never {}
         }
@@ -1379,6 +1388,8 @@ impl Exec {
                     let buffer = buffer.clone();
                     self.keeps.push((key, Resident { buffer, shape }));
                 }
+                Step::Load(held, words) => self.rec.copy(&held.buffer, &tmp, words)?,
+                Step::Save(b, words) => self.rec.copy(&tmp, pick(&b)?.0, words)?,
             }
         }
         if let Some(c) = work.count {

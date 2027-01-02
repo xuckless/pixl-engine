@@ -2594,8 +2594,8 @@ pub(crate) static LAY: OpSpec = OpSpec {
 /// Every coverage sample of one view of `raster::render` a pixel: source 0 the materials and
 /// their texels, source 1 the view's lights, triangles and tile lists
 /// (`raster::DeviceView`), `lists` where the lists start and `entries` their
-/// entries, `rays` the background's ways, source 2 the faces' table (or, copied
-/// into the scratch, held shadow maps); `samples` is 0 where nothing is
+/// entries, `rays` the background's ways, source 2 the faces' table; shadow maps
+/// lie in the scratch, drawn there or copied from held ones; `samples` is 0 where nothing is
 /// traced; `taps` samples at `offsets` (x then y each) inside the pixel.
 /// `card` triangles are the card's, their records from `records` in source 1
 /// and, in the scratch from `ids`, a plane of `stride` × `tall` words a sample

@@ -9,7 +9,7 @@
 // `Blend` ones in front of it are then taken farthest first (equal depths in scene order), each
 // found by a pass over the tile's blended list, so no fragment is stored. A
 // shadow map is drawn the same way, its depths kept in `tmp`, map after map;
-// kept maps are copied there (mode 4) from `src2`, and copied out (mode 5).
+// kept maps are copied there, and copied out, by the encoder.
 // A triangle's normals and texture points are in `src2`, the scene's table,
 // but for a clipped one's, which are with the view's words.
 //
@@ -959,14 +959,6 @@ fn scene_pixel(t: u32) -> vec2<u32> {
 }
 
 fn body(t: u32, _x: i32, _y: i32) {
-    if (scene_mode() == 4u) {
-        tmp[t] = bitcast<f32>(src2[t]);
-        return;
-    }
-    if (scene_mode() == 5u) {
-        dst[t] = tmp[t];
-        return;
-    }
     let on = out_desc();
     let px = scene_pixel(t);
     let size = select(vec2<u32>(on.w, on.h), vec2<u32>(scene_size(), scene_size()), scene_mode() == 3u);

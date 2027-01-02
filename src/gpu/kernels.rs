@@ -690,6 +690,12 @@ pub enum Step {
     /// A caller's samples as they stand, kept likewise but not checked: their
     /// words need not be numbers.
     Stow(Buf, NodeKey),
+    /// This many words of a held value copied to the scratch's start, by the
+    /// encoder: no kernel runs.
+    Load(Arc<Resident>, u64),
+    /// This many words of the scratch's start copied into the buffer,
+    /// likewise.
+    Save(Buf, u64),
 }
 
 /// Who decides what a triangle covers.
@@ -834,7 +840,9 @@ impl GpuWork {
             | Step::Line(_)
             | Step::Write(..)
             | Step::Keep(..)
-            | Step::Stow(..) => false,
+            | Step::Stow(..)
+            | Step::Load(..)
+            | Step::Save(..) => false,
         })
     }
 
