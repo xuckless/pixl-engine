@@ -122,7 +122,50 @@ impl GpuSession {
     /// [`GpuSession::prepare`]. Refused by `gpu.backend` or `gpu.adapter` for a device that isn't there;
     /// `NotImplemented` without the `gpu` feature.
     pub fn open(spec: GpuSpec) -> Result<Arc<GpuSession>, PixlError> {
-        open_session(spec)
+        open_session(spec, None)
+    }
+
+    /// [`GpuSession::open`] beginning from `compiled`, the bytes an earlier
+    /// session's [`GpuSession::compiled`] returned, so that the driver does not
+    /// compile again what they hold. Bytes of another card, driver or engine
+    /// version are no error: nothing is taken from them, and
+    /// [`GpuSession::compiled_used`] says so. No sample differs either way.
+    ///
+    /// Refused by `compiled` for bytes that are empty, not of this format, cut
+    /// short or changed, and as [`GpuSession::open`] is.
+    ///
+    /// # Safety
+    ///
+    /// `compiled` is what [`GpuSession::compiled`] returned, unchanged. It is
+    /// handed to the graphics driver as compiled machine code; its SHA-256
+    /// finds damage, not a forgery, so the host keeps it where nothing it does
+    /// not trust can write.
+    pub unsafe fn open_compiled(
+        spec: GpuSpec,
+        compiled: &[u8],
+    ) -> Result<Arc<GpuSession>, PixlError> {
+        open_session(spec, Some(compiled))
+    }
+
+    /// What the session's kernels have compiled to so far, for the host to
+    /// keep and hand [`GpuSession::open_compiled`]. `None` where the backend
+    /// has no such thing (Metal keeps its own on disk) or the host's device was
+    /// made without `Features::PIPELINE_CACHE`.
+    pub fn compiled(&self) -> Option<Vec<u8>> {
+        #[cfg(feature = "gpu")]
+        return self.dev.pipelines.compiled();
+        #[cfg(not(feature = "gpu"))]
+        return None;
+    }
+
+    /// Whether the session began from the bytes
+    /// [`GpuSession::open_compiled`] was given: this engine version's, for this
+    /// card and driver. What the driver then finds in them it does not say.
+    pub fn compiled_used(&self) -> bool {
+        #[cfg(feature = "gpu")]
+        return self.dev.pipelines.compiled_used;
+        #[cfg(not(feature = "gpu"))]
+        return false;
     }
 
     /// Compile every kernel no render has needed yet, on `threads`. Renders on
@@ -180,8 +223,8 @@ impl GpuSession {
 }
 
 #[cfg(feature = "gpu")]
-fn open_session(spec: GpuSpec) -> Result<Arc<GpuSession>, PixlError> {
-    device::open(spec, next_id())
+fn open_session(spec: GpuSpec, compiled: Option<&[u8]>) -> Result<Arc<GpuSession>, PixlError> {
+    device::open(spec, next_id(), compiled)
 }
 
 /// The next session's [`GpuSession::id`].
@@ -192,7 +235,7 @@ fn next_id() -> u64 {
 }
 
 #[cfg(not(feature = "gpu"))]
-fn open_session(_spec: GpuSpec) -> Result<Arc<GpuSession>, PixlError> {
+fn open_session(_spec: GpuSpec, _compiled: Option<&[u8]>) -> Result<Arc<GpuSession>, PixlError> {
     Err(PixlError::NotImplemented {
         feature: "GpuSession (this build lacks the `gpu` feature)".into(),
     })

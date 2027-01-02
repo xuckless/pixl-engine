@@ -171,7 +171,8 @@ calls! {
     "cache_clear", &[&["cache"]], [], cache_clear_call;
     "cache_pin", &[&["cache", "value"]], [], cache_pin_call;
     "cache_unpin", &[&["cache"]], [], cache_unpin_call;
-    "gpu", NONE, ["gpu"], gpu_call;
+    "gpu", &[&["compiled"]], ["gpu"], gpu_call;
+    "gpu_compiled", &[&["gpu"]], ["compiled"], gpu_compiled_call;
     "gpu_prepare", &[&["gpu", "pool"]], [], gpu_prepare_call;
     "gpu_frame", &[&["gpu", "samples"]], ["frame"], gpu_frame_call;
     "texture_frame", &[&["texture"]], ["frame"], texture_frame_call;
@@ -1218,15 +1219,33 @@ fn cache_unpin_call(request: Json, o: &Objects) -> Answer {
     Ok(Reply::json(json!({})))
 }
 
-fn gpu_call(request: Json, _: &Objects) -> Answer {
+fn gpu_call(request: Json, o: &Objects) -> Answer {
     let r: GpuAsk = read(request)?;
-    let session = GpuSession::open(r.spec)?;
+    let session = match o.given::<Arc<Vec<u8>>>("compiled")? {
+        None => GpuSession::open(r.spec)?,
+        // SAFETY: the call's contract (docs/engine/bindings.md, pixl.h): the
+        // caller's `compiled` is what `gpu_compiled` answered, unchanged.
+        Some(compiled) => unsafe { GpuSession::open_compiled(r.spec, &compiled)? },
+    };
     let mut reply = Reply::json(json!({
         "adapter": session.adapter(),
         "backend": to_json(&session.backend())?,
         "open_ms": session.open_ms(),
+        "compiled_used": session.compiled_used(),
     }));
     reply.hold("gpu".into(), Object::Gpu(session));
+    Ok(reply)
+}
+
+/// The session's compiled kernels as the object `compiled`; no object where its
+/// backend has none to give.
+fn gpu_compiled_call(request: Json, o: &Objects) -> Answer {
+    let Nothing {} = read(request)?;
+    let session: Arc<GpuSession> = o.needed("gpu")?;
+    let mut reply = Reply::json(json!({}));
+    if let Some(compiled) = session.compiled() {
+        reply.hold("compiled".into(), Object::Bytes(Arc::new(compiled)));
+    }
     Ok(reply)
 }
 

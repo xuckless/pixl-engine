@@ -41,6 +41,7 @@ ModelSession::load(model: ModelRef, cancel: Option<Arc<CancelToken>>) -> Result<
 ModelSession::client(id: &str, version: &str, runtime: Arc<dyn ModelRuntime>) -> Result<Arc<ModelSession>, PixlError>; // Port A: model-ports.md
 PromptEmbedding::from_bytes(bytes: Vec<u8>) -> Result<Arc<PromptEmbedding>, PixlError>;
 GpuSession::open(spec: GpuSpec) -> Result<Arc<GpuSession>, PixlError>;
+unsafe GpuSession::open_compiled(spec: GpuSpec, compiled: &[u8]) -> Result<Arc<GpuSession>, PixlError>; // `compiled()`'s bytes, kept by the host: graph.md
 ```
 
 The graph itself is public under `pixl_engine::graph`: `Graph`,

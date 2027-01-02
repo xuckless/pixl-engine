@@ -13,7 +13,7 @@ use super::card::{self, Targets};
 use super::kernels::Edges;
 use super::kernels::{Layer, PathInk, PathStep, PathWords, Source, paths_build, stamps_build};
 use super::mirror::{self, Pipe};
-use super::pipelines::{Layouts, Pipelines, Runs};
+use super::pipelines::{self, Layouts, Pipelines, Runs};
 use super::spec::{self, GRAPH_HEADER, OpSpec, PATH_SHAPE_WORDS, PATHS, STAMP_SOURCES, STAMPS};
 use super::texture::GpuTexel;
 use super::{
@@ -225,9 +225,15 @@ impl Device {
     }
 }
 
-/// [`GpuSession::open`] with the `gpu` feature.
-pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError> {
+/// [`GpuSession::open`] and [`GpuSession::open_compiled`] with the `gpu`
+/// feature.
+pub(crate) fn open(
+    spec: GpuSpec,
+    id: u64,
+    compiled: Option<&[u8]>,
+) -> Result<Arc<GpuSession>, PixlError> {
     let started = Instant::now();
+    let compiled = compiled.map(pipelines::unframed).transpose()?.flatten();
     let backends = match spec.backend {
         GpuBackend::Metal => wgpu::Backends::METAL,
         GpuBackend::Vulkan => wgpu::Backends::VULKAN,
@@ -273,6 +279,7 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
     let limits = adapter.limits();
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("pixl"),
+        required_features: adapter.features() & wgpu::Features::PIPELINE_CACHE,
         required_limits: limits.clone(),
         ..Default::default()
     }))
@@ -286,6 +293,7 @@ pub(crate) fn open(spec: GpuSpec, id: u64) -> Result<Arc<GpuSession>, PixlError>
         &limits,
         health,
         mirror::open()?,
+        compiled,
     ))
 }
 
@@ -316,6 +324,7 @@ pub(super) fn session_on(
     limits: &wgpu::Limits,
     health: Health,
     mirror: Option<Pipe>,
+    compiled: Option<&[u8]>,
 ) -> Arc<GpuSession> {
     let mut adapter_name = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
     let mut max_binding = limits
@@ -362,7 +371,7 @@ pub(super) fn session_on(
         graph: (layout_of(&GRAPH_READ_ONLY), &GRAPH_READ_ONLY),
         tiles: (layout_of(&TILES_READ_ONLY), &TILES_READ_ONLY),
     };
-    let pipelines = Pipelines::new(&device, &info.name, layouts, mirror.clone());
+    let pipelines = Pipelines::new(&device, &info.name, layouts, mirror.clone(), compiled);
     let unbound = |label: &str| {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),

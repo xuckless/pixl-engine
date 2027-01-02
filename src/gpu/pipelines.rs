@@ -6,6 +6,8 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
+use sha2::{Digest, Sha256};
+
 use super::card::{self, Card};
 use super::mirror::Pipe;
 use super::spec::{self, Build, GRAPH_SPECS, OpSpec, Template};
@@ -44,6 +46,31 @@ impl Runs {
     }
 }
 
+/// What begins the bytes [`GpuSession::compiled`] hands out. After it: the
+/// engine's version and a zero, the length of wgpu's bytes (`u64`, little
+/// end first), their SHA-256, then wgpu's bytes.
+///
+/// [`GpuSession::compiled`]: super::GpuSession::compiled
+const MAGIC: &[u8] = b"PIXLKRNL";
+
+/// wgpu's bytes inside `compiled`, or `None` where another version of the
+/// engine kept them. Refused by `compiled` for bytes that are not ours, are cut
+/// short or have changed.
+pub(super) fn unframed(compiled: &[u8]) -> Result<Option<&[u8]>, PixlError> {
+    let cut = || PixlError::invalid("compiled", "is cut short or changed");
+    let rest = compiled
+        .strip_prefix(MAGIC)
+        .ok_or_else(|| PixlError::invalid("compiled", "is not what GpuSession::compiled gave"))?;
+    let end = rest.iter().position(|&b| b == 0).ok_or_else(cut)?;
+    let (version, rest) = rest.split_at(end);
+    let (length, rest) = rest[1..].split_first_chunk::<8>().ok_or_else(cut)?;
+    let (sha, data) = rest.split_first_chunk::<32>().ok_or_else(cut)?;
+    if u64::from_le_bytes(*length) != data.len() as u64 || Sha256::digest(data)[..] != sha[..] {
+        return Err(cut());
+    }
+    Ok((version == env!("CARGO_PKG_VERSION").as_bytes()).then_some(data))
+}
+
 /// Each family's layout, and which of its bindings are read-only.
 pub(super) struct Layouts {
     pub grade: (wgpu::BindGroupLayout, &'static [bool]),
@@ -67,18 +94,46 @@ pub(super) struct Pipelines {
     /// order.
     graph: Vec<Vec<(Build, Slot<Vec<wgpu::ComputePipeline>>)>>,
     card: Slot<Card>,
+    /// What the driver compiles, kept where the device has
+    /// `PIPELINE_CACHE`; every pipeline names it.
+    cache: Option<wgpu::PipelineCache>,
+    /// Whether wgpu began `cache` from the caller's bytes.
+    pub(super) compiled_used: bool,
     /// The WebGPU test instrument's child, which makes each one too.
     mirror: Option<Arc<Mutex<Pipe>>>,
 }
 
 impl Pipelines {
-    /// None compiled yet.
+    /// None compiled yet. `compiled` is wgpu's bytes as [`unframed`] gave
+    /// them, from `GpuSession::open_compiled`, whose caller promises what they
+    /// are.
     pub(super) fn new(
         device: &wgpu::Device,
         adapter: &str,
         layouts: Layouts,
         mirror: Option<Arc<Mutex<Pipe>>>,
+        compiled: Option<&[u8]>,
     ) -> Pipelines {
+        let keeps = device.features().contains(wgpu::Features::PIPELINE_CACHE);
+        let cache = |data, fallback| {
+            // SAFETY: `data` is none, or what `compiled` returned: the caller's
+            // promise to `open_compiled`, and `unframed` found it whole.
+            unsafe {
+                device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                    label: Some("pixl"),
+                    data,
+                    fallback,
+                })
+            }
+        };
+        // Without a fallback, wgpu raises an error for bytes of another card or
+        // driver, which is how it is known whether it took them.
+        let taken = compiled.filter(|_| keeps).and_then(|data| {
+            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let begun = cache(Some(data), false);
+            pollster::block_on(scope.pop()).is_none().then_some(begun)
+        });
+        let compiled_used = taken.is_some();
         Pipelines {
             device: device.clone(),
             adapter: adapter.to_string(),
@@ -96,8 +151,26 @@ impl Pipelines {
                 .map(|s| s.builds().iter().map(|b| (*b, OnceLock::new())).collect())
                 .collect(),
             card: OnceLock::new(),
+            cache: taken.or_else(|| keeps.then(|| cache(None, false))),
+            compiled_used,
             mirror,
         }
+    }
+
+    /// The bytes of [`GpuSession::compiled`](super::GpuSession::compiled).
+    pub(super) fn compiled(&self) -> Option<Vec<u8>> {
+        let data = self.cache.as_ref()?.get_data()?;
+        Some(
+            [
+                MAGIC,
+                env!("CARGO_PKG_VERSION").as_bytes(),
+                &[0],
+                &(data.len() as u64).to_le_bytes(),
+                &Sha256::digest(&data),
+                &data,
+            ]
+            .concat(),
+        )
     }
 
     /// What `slot` holds, by `make` where nothing has asked before.
@@ -163,7 +236,7 @@ impl Pipelines {
                         module,
                         entry_point: Some(entry),
                         compilation_options: Default::default(),
-                        cache: None,
+                        cache: self.cache.as_ref(),
                     })
             })
             .collect::<Vec<_>>();
@@ -269,7 +342,7 @@ impl Pipelines {
 
     pub(super) fn card(&self) -> Result<&Card, PixlError> {
         self.built(&self.card, || {
-            let card = Card::new(&self.device);
+            let card = Card::new(&self.device, self.cache.as_ref());
             if let Some(m) = &self.mirror {
                 m.lock()
                     .unwrap_or_else(|e| e.into_inner())

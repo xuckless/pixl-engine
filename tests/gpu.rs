@@ -79,6 +79,7 @@ use pixl_engine::graph::{
 };
 use pixl_engine::parity;
 use pixl_engine::*;
+use sha2::{Digest, Sha256};
 
 #[path = "common/covered.rs"]
 mod covered;
@@ -9204,6 +9205,97 @@ fn a_session_on_the_hosts_device_renders_and_refuses_too_little_of_it() {
     let g = graph(vec![gradient_node(1)], 1);
     let report = parity(request_at(g, Placement::Cpu, Time::ZERO), on(&s)).expect("parity");
     assert!(report.within, "{report:?}");
+}
+
+/// The bytes a session hands out round `data`, as their format is stated:
+/// `PIXLKRNL`, the engine's version and a zero, the length, the SHA-256, the
+/// data.
+fn kept(data: &[u8]) -> Vec<u8> {
+    [
+        b"PIXLKRNL".as_slice(),
+        env!("CARGO_PKG_VERSION").as_bytes(),
+        &[0],
+        &(data.len() as u64).to_le_bytes(),
+        &Sha256::digest(data),
+        data,
+    ]
+    .concat()
+}
+
+/// Compiled kernels cut short, changed or not PIXL's are refused by
+/// `compiled`, before any device is asked for.
+#[test]
+fn compiled_kernels_cut_or_changed_are_refused() {
+    let whole = kept(b"what a driver compiled");
+    let changed = |at: usize| {
+        let mut bytes = whole.clone();
+        bytes[at] ^= 1;
+        bytes
+    };
+    let cases = [
+        ("empty", Vec::new()),
+        ("not PIXL's", changed(0)),
+        ("cut in the header", whole[..20].to_vec()),
+        ("cut in the data", whole[..whole.len() - 1].to_vec()),
+        ("longer", [whole.as_slice(), &[0]].concat()),
+        ("a changed byte", changed(whole.len() - 1)),
+    ];
+    for (name, bytes) in cases {
+        let spec = GpuSpec {
+            backend: BACKEND,
+            adapter: GpuAdapter::HighPerformance,
+        };
+        // SAFETY: every case is refused before a driver reads it.
+        match unsafe { GpuSession::open_compiled(spec, &bytes) } {
+            Err(PixlError::InvalidRequest { field, .. }) => assert_eq!(field, "compiled", "{name}"),
+            Err(e) => panic!("{name}: refused, but not by field: {e}"),
+            Ok(_) => panic!("{name}: opened"),
+        }
+    }
+}
+
+/// A session begun from another's compiled kernels draws the same bits, and
+/// says whether it took them: not another version's, nor bytes wgpu does not
+/// know.
+#[test]
+fn a_session_begun_from_compiled_kernels_draws_the_same_bits() {
+    let Some(first) = open() else { return };
+    let drawn = |session: &Arc<GpuSession>| {
+        let g = graph(vec![gradient_node(1)], 1);
+        let report =
+            pixl_engine::graph::render(request_at(g, on(session), Time::ZERO)).expect("renders");
+        let Value::Image(image) = &report.outputs[0].1 else {
+            panic!("a gradient is a picture");
+        };
+        let Pixels::Cpu(rgb) = &image.rgb else {
+            panic!("read back");
+        };
+        rgb.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    };
+    let want = drawn(&first);
+    assert!(!first.compiled_used());
+    let Some(bytes) = first.compiled() else {
+        assert_eq!(BACKEND, GpuBackend::Metal, "Vulkan keeps what it compiles");
+        return;
+    };
+    let mut other_version = bytes.clone();
+    other_version[8] ^= 1;
+    let cases = [
+        ("its own", bytes, true),
+        ("another version's", other_version, false),
+        ("not wgpu's", kept(&[7; 256]), false),
+    ];
+    for (name, bytes, used) in cases {
+        let spec = GpuSpec {
+            backend: BACKEND,
+            adapter: GpuAdapter::HighPerformance,
+        };
+        // SAFETY: `compiled`'s own bytes, or ones the engine or wgpu turns away
+        // before a driver reads them.
+        let session = unsafe { GpuSession::open_compiled(spec, &bytes) }.expect(name);
+        assert_eq!(session.compiled_used(), used, "{name}");
+        assert_eq!(drawn(&session), want, "{name}");
+    }
 }
 
 /// A half-clear grey written to a host's textures at its place: premultiplied,

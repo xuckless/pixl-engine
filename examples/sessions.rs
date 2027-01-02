@@ -2632,12 +2632,18 @@ const SESSIONS: [(&str, Session); 33] = [
 ];
 
 /// When the GPU's kernels are compiled: all before the first session, on a
-/// thread beside it, or each by the first frame that needs it.
+/// thread beside it, or each by the first frame that needs it; or, `Kept`, as
+/// `Asked` on a session opened with what an earlier one compiled, as a host's
+/// next launch is. A row's `cold` column is its first frame. The driver may
+/// keep a cache of its own, which hides the difference: turn it off
+/// (`__GL_SHADER_DISK_CACHE=0`, `MESA_SHADER_CACHE_DISABLE=true`) to compare
+/// `kept` with `asked`.
 #[derive(Debug, Clone, Copy)]
 enum Kernels {
     Ahead,
     Beside,
     Asked,
+    Kept,
 }
 
 fn main() -> Res<()> {
@@ -2657,10 +2663,15 @@ fn main() -> Res<()> {
             "--json" => json_path = Some(value()?),
             "--kernels" => {
                 let when = value()?;
-                kernels = [Kernels::Ahead, Kernels::Beside, Kernels::Asked]
-                    .into_iter()
-                    .find(|k| format!("{k:?}").to_lowercase() == when)
-                    .ok_or_else(|| refuse("--kernels", "is ahead, beside or asked".into()))?;
+                kernels = [
+                    Kernels::Ahead,
+                    Kernels::Beside,
+                    Kernels::Asked,
+                    Kernels::Kept,
+                ]
+                .into_iter()
+                .find(|k| format!("{k:?}").to_lowercase() == when)
+                .ok_or_else(|| refuse("--kernels", "is ahead, beside, asked or kept".into()))?;
             }
             name => {
                 let session = SESSIONS
@@ -2682,14 +2693,15 @@ fn main() -> Res<()> {
         .ok_or_else(|| refuse("--device", "is cpu, gpu or both".into()))?;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(1024) as u32);
     let session = if modes.iter().any(|m| *m != Mode::Cpu) {
-        let session = GpuSession::open(GpuSpec {
+        let spec = GpuSpec {
             backend: if cfg!(target_vendor = "apple") {
                 GpuBackend::Metal
             } else {
                 GpuBackend::Vulkan
             },
             adapter: GpuAdapter::HighPerformance,
-        })?;
+        };
+        let mut session = GpuSession::open(spec)?;
         println!(
             "# GPU: {}, opened in {:.0} ms",
             session.adapter(),
@@ -2708,6 +2720,20 @@ fn main() -> Res<()> {
             Kernels::Ahead => prepare()?,
             Kernels::Beside => drop(std::thread::spawn(prepare)),
             Kernels::Asked => {}
+            Kernels::Kept => {
+                prepare()?;
+                let kept = session.compiled().ok_or_else(|| {
+                    refuse("--kernels", "kept: this backend keeps its own".into())
+                })?;
+                // SAFETY: the bytes `compiled` has just returned.
+                session = unsafe { GpuSession::open_compiled(spec, &kept)? };
+                println!(
+                    "# reopened in {:.0} ms with {} KiB of compiled kernels, taken: {}",
+                    session.open_ms(),
+                    kept.len() / 1024,
+                    session.compiled_used()
+                );
+            }
         }
         Some(session)
     } else {

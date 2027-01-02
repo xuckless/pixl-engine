@@ -1589,7 +1589,21 @@ to need, together on its threads, and waits for them (a grade's chain holds only
 the pixel kernels it runs until the whole one is there; the bits are the same), and `GpuSession::prepare` compiles every other on
 the threads it is given, while renders run (a host calls it from a thread of
 its own once its first picture is up). A kernel that does not build is that
-render's error, kept: it would fail again. A backend or adapter that is not there,
+render's error, kept: it would fail again.
+
+**Compiled kernels the host keeps.** On a device with wgpu's
+`PIPELINE_CACHE` (Vulkan), every pipeline is made in one cache, and
+`GpuSession::compiled()` returns what it holds: `PIXLKRNL`, the engine's
+version and a zero, the length of wgpu's bytes (`u64`, little end first), their
+SHA-256, then those bytes. `unsafe GpuSession::open_compiled(spec, &bytes)` is
+`open` beginning from them. Empty bytes, other bytes, and bytes cut short or
+changed are refused by `compiled`. Bytes of another engine version, card or
+driver are no error: nothing is taken from them, and `compiled_used()` is false.
+`compiled_used()` true says PIXL's and wgpu's headers matched; no driver says
+what it then found. Metal keeps its own cache on disk: `compiled()` is `None`.
+A host's device (below) keeps one only if it was made with the feature. No
+sample differs. It is `unsafe` because the driver takes the bytes as compiled
+code, and a SHA-256 finds damage, not a forgery. A backend or adapter that is not there,
 a software one included, is refused by `gpu.backend` / `gpu.adapter`. A
 device error or loss mid-render is an error, never a silent CPU rerun.
 Exports stay on the CPU unless the caller places them. The 2026-10 spike

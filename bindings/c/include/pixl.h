@@ -57,6 +57,10 @@ typedef struct PixlNamed {
 // entries of `objects` (which may be null when `count` is 0). It runs to its end
 // on this thread. The objects stay the caller's. Never null: a refusal, of a null
 // name or object too, is a reply that is not ok.
+//
+// One promise is the caller's: the bytes handed to "gpu" as "compiled" are what
+// "gpu_compiled" answered, unchanged. The graphics driver takes them as compiled
+// code, so keep them where nothing untrusted can write.
 PixlReply *pixl_call(const char *name, const uint8_t *request, size_t request_len,
                      const PixlNamed *objects, size_t count);
 

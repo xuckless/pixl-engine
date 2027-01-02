@@ -539,7 +539,18 @@
         "gpu"
       ],
       "name": "gpu",
-      "takes": []
+      "takes": [
+        "compiled"
+      ]
+    },
+    {
+      "makes": [
+        "compiled"
+      ],
+      "name": "gpu_compiled",
+      "takes": [
+        "gpu"
+      ]
     },
     {
       "makes": [],

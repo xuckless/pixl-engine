@@ -35,8 +35,9 @@ pub(super) struct Card {
 }
 
 impl Card {
-    /// Made inside the caller's validation scope.
-    pub(super) fn new(device: &wgpu::Device) -> Card {
+    /// Made inside the caller's validation scope, its pipelines kept in
+    /// `cache`.
+    pub(super) fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Card {
         let entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -90,7 +91,7 @@ impl Card {
                     targets: &[Some(NUMBERS.into())],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         Card {

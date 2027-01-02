@@ -124,6 +124,17 @@ The complete field list, units, refusals and examples are in
 [formats](engine/formats.md), [enhance/models](engine/enhance-ai.md),
 [graph](engine/graph.md)).
 
+## Keeping the GPU's compiled kernels
+
+A first launch on a driver with no shader cache of its own compiles for a while.
+On Vulkan, keep what was compiled: after `GpuSession::prepare` has finished (or
+on the way out), write `session.compiled()` to a file in your application's own
+cache folder, through a temporary file and a rename, and at the next launch open
+with `unsafe GpuSession::open_compiled(spec, &bytes)`. The folder must be one
+nothing untrusted can write: the driver runs what is in the file. A refusal by
+`compiled` means the file was damaged; delete it and use `open`. After a driver
+or engine update `compiled_used()` is false: save again.
+
 ## Errors, cancelling, limits, threads
 
 - **Errors name the field.** `PixlError::InvalidRequest { field, detail }` is

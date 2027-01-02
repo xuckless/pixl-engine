@@ -70,6 +70,9 @@ impl GpuSession {
     /// that waits for the device ([`wgpu::Device::poll`]) also runs the
     /// host's finished map callbacks on its thread.
     ///
+    /// Where `device` was made with `Features::PIPELINE_CACHE`, the session
+    /// keeps what it compiles and [`GpuSession::compiled`] returns it.
+    ///
     /// Refused by `device.backend` for a backend PIXL has no kernels proved
     /// on, and by `device.limits.<name>` for a limit below WebGPU's default.
     pub fn on_device(
@@ -97,6 +100,7 @@ impl GpuSession {
             (device.clone(), queue.clone()),
             &limits,
             super::device::Health::Host,
+            None,
             None,
         ))
     }
@@ -161,6 +165,7 @@ unsafe fn wrapped<A: wgpu::hal::Api>(
         (device, queue),
         &limits,
         health,
+        None,
         None,
     ))
 }
