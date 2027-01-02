@@ -346,7 +346,7 @@ impl Pipelines {
             if let Some(m) = &self.mirror {
                 m.lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .card(card::WGSL)?;
+                    .card(card::WGSL, card::SPREAD)?;
             }
             Ok(card)
         })

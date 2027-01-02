@@ -11,6 +11,9 @@
 * **A 3D scene's picture in one pass less, or two.** Its samples are resolved
   where they are summed, and a scene laid on an opaque flat colour is laid by
   its own last dispatch. The same bits.
+* **Four samples of a 3D scene are one pass on the card.** The card's triangles
+  are drawn once and their planes cleared once, in place of a pass and a copy a
+  sample. The same triangle a sample.
 * **A window of its own.** `GpuView` owns a host's view in the window's pixels:
   each frame only what a scroll or an edit changed is rendered and written, a
   scroll shifting the rest inside the card, and no float picture of the window

@@ -7285,12 +7285,13 @@ fn the_hardwares_edges_are_nearly_ours() {
     }
 }
 
-/// Which triangle each pixel's centre shows, the card's choice against the
-/// CPU's: every triangle reads a texel of its own, unlit. Where corners lie at
-/// integer and half pixels, shared edges and coincident planes included, the
-/// two agree at every pixel. Elsewhere one may differ where the card's snapping
-/// leaves the right triangle out of the nine tried (a sample within 1/256 pixel
-/// of its edge), or two depths are within f32 of each other: one pixel in 500.
+/// Which triangle each sample shows, the card's choice against the CPU's, for
+/// every sample pattern (four samples taken by one pass where there are four):
+/// every triangle reads a texel of its own, unlit, so another triangle at any
+/// sample is another colour. Where corners lie at integer and half pixels and
+/// samples at binary fractions, shared edges and coincident planes included, the
+/// two agree at every pixel. Elsewhere one may differ where a sample is within
+/// f32 of an edge, or two depths of each other: two pixels.
 #[test]
 fn the_cards_choice_is_the_cpus_triangle() {
     use serde_json::{Value as Json, json};
@@ -7371,7 +7372,7 @@ fn the_cards_choice_is_the_cpus_triangle() {
     let exact = 0;
     // A sample within f32 of an edge, or of two depths, may go either way.
     let close = 2;
-    for (name, triangles, faces, projection, roi, allowed) in [
+    let cases = [
         ("scattered", &scattered, "Both", &flat, None, close),
         ("a region", &scattered, "Both", &flat, region, close),
         ("tiny", &tiny, "Both", &flat, None, close),
@@ -7381,7 +7382,22 @@ fn the_cards_choice_is_the_cpus_triangle() {
         ("coincident", &coincident, "Both", &flat, None, exact),
         ("front faces", &turned, "Front", &flat, None, close),
         ("perspective", &deep, "Both", &wide, None, close),
-    ] {
+    ];
+    // With each, whether its places are binary fractions.
+    let grid = |n: u32| json!({"OrderedGrid": {"per_side": n}});
+    let patterns = [
+        (json!("Centre"), true),
+        (json!("RotatedGrid4"), true),
+        (grid(2), true),
+        (grid(3), false),
+        (grid(4), true),
+    ];
+    for ((name, triangles, faces, projection, roi, allowed), (pattern, binary)) in cases
+        .into_iter()
+        .flat_map(|case| patterns.iter().map(move |p| (case, p.clone())))
+    {
+        let allowed = if binary { allowed } else { close };
+        let name = &format!("{name}, {pattern}");
         let n = triangles.len();
         // Texel `k` is triangle `k`'s: its number in red and green.
         let texels: Vec<f32> = (1..=n)
@@ -7443,7 +7459,7 @@ fn the_cards_choice_is_the_cpus_triangle() {
             node(
                 4,
                 of(
-                    json!({"SceneRender": {"antialiasing": "Centre", "shadows": "None",
+                    json!({"SceneRender": {"antialiasing": pattern, "shadows": "None",
                     "reflections": "None", "exposure_stops": 0.0,
                     "colour": {"headroom_nits": 10000.0, "referred": "Display",
                         "unbounded": true}}}),

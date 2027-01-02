@@ -188,10 +188,12 @@ impl Pipe {
         self.send(Op::Module, &p.0, &[])
     }
 
-    /// The card pass's module ([`super::card`], its pipeline there too).
-    pub(crate) fn card(&mut self, source: &str) -> Result<(), PixlError> {
+    /// The card pass's modules ([`super::card`], its pipelines there too): the
+    /// pass's and the spread's.
+    pub(crate) fn card(&mut self, source: &str, spread: &str) -> Result<(), PixlError> {
         let mut p = Payload::default();
         p.bytes(source.as_bytes());
+        p.bytes(spread.as_bytes());
         self.send(Op::Card, &p.0, &[])
     }
 
@@ -295,9 +297,7 @@ impl Pipe {
                     at,
                     stride,
                 } => {
-                    if targets.samples > 1 {
-                        return Err(failed("it draws no multisampled card pass"));
-                    }
+                    p.u32(targets.samples);
                     p.u32(targets.size[0]);
                     p.u32(targets.size[1]);
                     p.u32(*vertices);

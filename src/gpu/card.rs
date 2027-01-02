@@ -29,6 +29,14 @@ impl Edges {
             Edges::Hardware => ["corner_as_is", "nearest_as_is"],
         }
     }
+
+    /// Those of a pass that takes four samples at once.
+    fn several(self) -> [&'static str; 2] {
+        match self {
+            Edges::Tested => ["corner_several", "nearest_tested_several"],
+            Edges::Hardware => ["corner_as_is", "nearest_several"],
+        }
+    }
 }
 
 /// The pipelines: binding 0 a pass's words (a dynamic offset into a batch's),
@@ -37,9 +45,10 @@ pub(super) struct Card {
     pub layout: wgpu::BindGroupLayout,
     tested: wgpu::RenderPipeline,
     hardware: wgpu::RenderPipeline,
-    /// The hardware's edges at its four standard samples in one pass, and what
-    /// lays them into the planes.
-    several: wgpu::RenderPipeline,
+    /// Four samples in one pass, by the tested edges and by the hardware's, and
+    /// what lays them into the planes.
+    tested_several: wgpu::RenderPipeline,
+    hardware_several: wgpu::RenderPipeline,
     spread: wgpu::ComputePipeline,
     spread_layout: wgpu::BindGroupLayout,
 }
@@ -152,7 +161,8 @@ impl Card {
         Card {
             tested: pipeline(Edges::Tested.entries(), NUMBERS, 1),
             hardware: pipeline(Edges::Hardware.entries(), NUMBERS, 1),
-            several: pipeline(["corner_as_is", "nearest_several"], HALVES, 4),
+            tested_several: pipeline(Edges::Tested.several(), HALVES, 4),
+            hardware_several: pipeline(Edges::Hardware.several(), HALVES, 4),
             spread,
             spread_layout,
             layout,
@@ -283,7 +293,8 @@ pub(super) fn pass(
             multiview_mask: None,
         });
         pass.set_pipeline(match (spread, edges) {
-            (Some(_), _) => &card.several,
+            (Some(_), Edges::Tested) => &card.tested_several,
+            (Some(_), Edges::Hardware) => &card.hardware_several,
             (None, Edges::Tested) => &card.tested,
             (None, Edges::Hardware) => &card.hardware,
         });

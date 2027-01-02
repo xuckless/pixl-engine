@@ -846,7 +846,7 @@ pub(crate) struct Draw<'a> {
     pub into: &'a Arc<GpuBuffer>,
     pub at: u64,
     pub stride: u32,
-    /// A pixel's in the targets: 4 draws the standard positions at once.
+    /// A pixel's in the targets: 4 takes four samples at once.
     pub samples: u32,
 }
 

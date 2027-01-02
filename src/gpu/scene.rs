@@ -789,7 +789,9 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                 false => Edges::Tested,
             };
             // `RotatedGrid4`'s places are the standard positions of four
-            // samples, so one pass finds what four passes would.
+            // samples. The tested edges take any four in one pass; the
+            // hardware's only there, so one pass finds what four passes would.
+            let standard = SamplePattern::RotatedGrid4.offsets();
             let at_once = taken.once
                 && edges == Edges::Hardware
                 && r.antialiasing == SamplePattern::RotatedGrid4;
@@ -806,8 +808,12 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                 let mut batches = on.offsets.chunks(batch).peekable();
                 while let Some(taps) = batches.next() {
                     let last = k + 1 == on.views.len() && batches.peek().is_none();
+                    let together = match edges {
+                        Edges::Tested => taps.len() == CARD_TAPS,
+                        Edges::Hardware => at_once,
+                    };
                     // One pass, its shift none, for all four; or a pass each.
-                    let passes: &[[f64; 2]] = match at_once {
+                    let passes: &[[f64; 2]] = match together {
                         true => &[[0.5; 2]],
                         false => taps,
                     };
@@ -816,16 +822,24 @@ pub(crate) fn scene_render(r: &SceneRender, cx: &GpuCx) -> Result<GpuKernel, Pix
                             break;
                         };
                         let mut pass = pass_words(view, card, *o, size);
-                        if at_once {
+                        if together {
                             // Every plane's words lie in the scratch, which a
                             // u32 counts.
                             let whole = plane as u32;
-                            pass.extend([planes.first, stride, whole]);
+                            // How far a sample lies from where the hardware
+                            // asks about it, and where it lies.
+                            let apart = taps
+                                .iter()
+                                .zip(&standard)
+                                .map(|(o, h)| (o[0] - h[0]).hypot(o[1] - h[1]))
+                                .fold(0.0, f64::max);
+                            pass.extend([planes.first, stride, whole, (apart as f32).to_bits()]);
+                            pass.extend(taps.iter().flatten().map(|&v| (v as f32).to_bits()));
                         }
                         work.steps.push(Step::Draw(DrawStep {
                             view: buf.clone(),
                             words: pass,
-                            samples: if at_once { 4 } else { 1 },
+                            samples: if together { 4 } else { 1 },
                             size,
                             edges,
                             vertices: mesh.triangles.saturating_mul(3),

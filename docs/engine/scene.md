@@ -190,9 +190,17 @@ those kept.
 walked by the host at all: the device projects its vertices in double-single
 (`ops/scene_points.wgsl`, the CPU's point to about 2^-45), writes each
 triangle's record (`ops/scene_records.wgsl`) and draws them with its own
-rasteriser (`src/gpu/card.rs`, `ops/scene_card.wgsl`), one pass a coverage
-sample with the view shifted so that the sample lies on the pixel's centre,
-into triangle numbers. The hardware snaps corners to 1/256 pixel, so it decides
+rasteriser (`src/gpu/card.rs`, `ops/scene_card.wgsl`), into triangle numbers.
+Four samples (`RotatedGrid4`, `OrderedGrid` 2, and each four of a larger grid)
+are one pass into a four-sample target (`Rg16Uint`, the number's halves): the
+fragment runs a sample, each testing its own at the pattern's place and writing
+its own depth, and `scene_card_spread.wgsl` lays the four planes. The hardware
+asks about sample `s` at its standard position, so each triangle is grown by the
+farthest a pattern place lies from its standard position (none for
+`RotatedGrid4`) besides the margin below; a device must have the standard
+positions (WebGPU's; Vulkan's `standardSampleLocations`). Fewer than four are a
+pass each, with the view shifted so that the sample lies on the pixel's centre.
+The hardware snaps corners to 1/256 pixel, so it decides
 nothing: each triangle is drawn inside one slightly larger (by 1/64 pixel and a
 2^-20 of its farthest coordinate; a thin or small one inside a long thin one),
 and the fragment tests the exact sample with the tile entries' own edges and
@@ -245,10 +253,8 @@ and the background behind are shaded a sample as ever. It differs where
 something changes within a pixel inside one triangle: a highlight, a normal map
 or a texture finer than a pixel, a shadow's edge. With more than four samples
 each four share theirs. With `HardwareEdges` stated too and `RotatedGrid4`, the
-card draws its triangles once into a four-sample target (`Rg16Uint`, the
-number's halves; the standard positions of four samples are that pattern's,
-which Vulkan calls `standardSampleLocations` and does not require) and
-`scene_card_spread.wgsl` lays the four planes the kernel reads.
+card also finds all four samples in one pass, by its own edges at its standard
+positions, which are that pattern's.
 
 **Textures from halved levels** (`FastPath::MipTextures`, GPU). Each texture a
 material filters is halved, in linear light and premultiplied, each level the

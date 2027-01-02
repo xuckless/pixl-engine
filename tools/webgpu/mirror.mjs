@@ -38,8 +38,10 @@ device.lost.then((info) => keep(`device lost (${info.reason}): ${info.message}`)
 
 const buffers = new Map();
 const pipelines = new Map();
-// The card passes' pipelines and their layout (`src/gpu/card.rs`), by the word a batch names them with.
+// The card passes' pipelines and their layout (`src/gpu/card.rs`), by the word a batch names them with
+// and the targets' samples; `spread` lays a four-sample pass's numbers into the planes.
 const cards = new Map();
+let spread;
 const builds = [];
 const unbuilt = [];
 
@@ -89,6 +91,12 @@ const OPS = {
   [CARD](r) {
     const code = r.str();
     const module = device.createShaderModule({ label: 'card', code });
+    const laid = device.createShaderModule({ label: 'card spread', code: r.str() });
+    builds.push(
+      device
+        .createComputePipelineAsync({ layout: 'auto', compute: { module: laid, entryPoint: 'spread' } })
+        .then((pipeline) => (spread = pipeline), (e) => unbuilt.push(`card spread: ${e.message}`)),
+    );
     const bindings = device.createBindGroupLayout({
       entries: [0, 1].map((binding) => ({
         binding,
@@ -97,16 +105,22 @@ const OPS = {
       })),
     });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [bindings] });
-    for (const [word, corner, nearest] of [[1, 'corner', 'nearest'], [2, 'corner_as_is', 'nearest_as_is']]) {
+    for (const [word, samples, corner, nearest] of [
+      [1, 1, 'corner', 'nearest'],
+      [2, 1, 'corner_as_is', 'nearest_as_is'],
+      [1, 4, 'corner_several', 'nearest_tested_several'],
+      [2, 4, 'corner_as_is', 'nearest_several'],
+    ]) {
       builds.push(
         device
           .createRenderPipelineAsync({
             layout,
             vertex: { module, entryPoint: corner },
-            fragment: { module, entryPoint: nearest, targets: [{ format: 'r32uint' }] },
+            fragment: { module, entryPoint: nearest, targets: [{ format: samples > 1 ? 'rg16uint' : 'r32uint' }] },
             depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+            multisample: { count: samples },
           })
-          .then((pipeline) => cards.set(word, { pipeline, bindings }), (e) => unbuilt.push(`card: ${e.message}`)),
+          .then((pipeline) => cards.set(`${word} ${samples}`, { pipeline, bindings }), (e) => unbuilt.push(`card: ${e.message}`)),
       );
     }
   },
@@ -147,7 +161,8 @@ const OPS = {
     const targets = [];
     for (let n = r.u32(); n > 0; n--) {
       const draws = r.u32();
-      const { pipeline, bindings } = draws ? cards.get(draws) : pipelines.get(r.u32());
+      // A card pass's pipelines share their layout; which, its samples say.
+      const { pipeline, bindings } = draws ? cards.get(`${draws} 1`) : pipelines.get(r.u32());
       const binds = Array.from({ length: r.u32() }, () => buffers.get(r.u32()));
       const offset = r.u32();
       const size = r.u32();
@@ -167,23 +182,41 @@ const OPS = {
       }
       open?.end();
       open = null;
+      const samples = r.u32();
       const extent = [r.u32(), r.u32()];
       const vertices = r.u32();
       const into = buffers.get(r.u32());
       const at = r.u64();
       const bytesPerRow = r.u32();
       const attachment = GPUTextureUsage.RENDER_ATTACHMENT;
-      const numbers = device.createTexture({ size: extent, format: 'r32uint', usage: attachment | GPUTextureUsage.COPY_SRC });
-      const depth = device.createTexture({ size: extent, format: 'depth32float', usage: attachment });
+      const numbers = device.createTexture(samples > 1
+        ? { size: extent, format: 'rg16uint', sampleCount: samples, usage: attachment | GPUTextureUsage.TEXTURE_BINDING }
+        : { size: extent, format: 'r32uint', usage: attachment | GPUTextureUsage.COPY_SRC });
+      const depth = device.createTexture({ size: extent, format: 'depth32float', sampleCount: samples, usage: attachment });
       targets.push(numbers, depth);
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view: numbers.createView(), loadOp: 'clear', storeOp: 'store' }],
         depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
       });
-      pass.setPipeline(pipeline);
+      pass.setPipeline(cards.get(`${draws} ${samples}`).pipeline);
       pass.setBindGroup(0, group, [offset]);
       pass.draw(vertices);
       pass.end();
+      if (samples > 1) {
+        const lay = encoder.beginComputePass();
+        lay.setPipeline(spread);
+        lay.setBindGroup(0, device.createBindGroup({
+          layout: spread.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: params, offset, size } },
+            { binding: 1, resource: numbers.createView() },
+            { binding: 2, resource: { buffer: into } },
+          ],
+        }));
+        lay.dispatchWorkgroups(Math.ceil(extent[0] / 8), Math.ceil(extent[1] / 8));
+        lay.end();
+        continue;
+      }
       encoder.copyTextureToBuffer({ texture: numbers }, { buffer: into, offset: at, bytesPerRow }, extent);
     }
     open?.end();
