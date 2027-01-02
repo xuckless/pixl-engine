@@ -1418,7 +1418,7 @@ pub(crate) fn check_frame(spec: &GpuFrameSpec, pixels: &[u8]) -> Result<(), Pixl
             "a frame has at least one row",
         ));
     }
-    let Some(len) = spec.byte_len().filter(|&n| n == pixels.len()) else {
+    if spec.byte_len() != Some(pixels.len()) {
         return Err(PixlError::invalid(
             "pixels",
             format!(
@@ -1432,14 +1432,31 @@ pub(crate) fn check_frame(spec: &GpuFrameSpec, pixels: &[u8]) -> Result<(), Pixl
                 pixels.len()
             ),
         ));
-    };
+    }
     let ch = spec.channels();
     let bytes = spec.sample.bytes();
     let value = |c: &[u8]| match spec.sample {
         GpuSample::F16 => f32::from(half::f16::from_le_bytes([c[0], c[1]])),
         GpuSample::F32 => f32::from_le_bytes([c[0], c[1], c[2], c[3]]),
     };
-    for (i, c) in pixels[..len].chunks_exact(bytes).enumerate() {
+    // Every sample at once first, with no branch a sample (the alphas apart):
+    // only a frame that fails is searched for the sample to name.
+    let numbers = match spec.sample {
+        GpuSample::F16 => pixels.chunks_exact(2).fold(true, |all, c| {
+            all & half::f16::from_le_bytes([c[0], c[1]]).is_finite()
+        }),
+        GpuSample::F32 => pixels.chunks_exact(4).fold(true, |all, c| {
+            all & f32::from_le_bytes([c[0], c[1], c[2], c[3]]).is_finite()
+        }),
+    };
+    let alphas = !spec.alpha
+        || pixels.chunks_exact(ch * bytes).fold(true, |all, px| {
+            all & (0.0..=1.0).contains(&value(&px[3 * bytes..]))
+        });
+    if numbers && alphas {
+        return Ok(());
+    }
+    for (i, c) in pixels.chunks_exact(bytes).enumerate() {
         let v = value(c);
         let alpha = spec.alpha && i % ch == 3;
         if !v.is_finite() || (alpha && !(0.0..=1.0).contains(&v)) {
