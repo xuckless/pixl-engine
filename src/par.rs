@@ -31,12 +31,16 @@ use crate::error::PixlError;
 /// result: the output is identical either way.
 pub(crate) const MIN_UNITS_PER_RUN: usize = 4096;
 
+/// The runs a thread may take, one after the other: the cores of one machine are
+/// not all as fast, and with one run each all would wait for the slowest.
+const RUNS_PER_THREAD: usize = 4;
+
 /// How a call's pixel work is threaded, stated by the caller as one value.
 /// `1..=1024` workers on either variant; the count never changes a sample.
 #[derive(Clone)]
 pub enum Threads {
-    /// The engine spawns `u32` scoped threads (1..=1024) for the call and
-    /// joins them before it returns. Nothing persists between calls.
+    /// `u32` threads (1..=1024) for the call: the caller's and scoped ones,
+    /// joined before it returns. Nothing persists between calls.
     Scoped(u32),
     /// The caller-owned [`Pool`] (created by [`Pool::new`] with 1..=1024
     /// workers) runs the call's runs on its own threads, reused across
@@ -359,6 +363,38 @@ pub(crate) fn min_rows(width: usize) -> usize {
     MIN_UNITS_PER_RUN.div_ceil(width.max(1))
 }
 
+/// `f` of every item, in the items' order, by `workers` threads (this one and
+/// scoped ones), each taking the next item none has taken.
+fn drained<I: Send, R: Send>(
+    workers: usize,
+    items: impl Iterator<Item = I> + Send,
+    f: impl Fn(I) -> R + Sync,
+) -> Vec<R> {
+    let queue = Mutex::new(items.enumerate());
+    let work = || {
+        let next = || queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+        std::iter::from_fn(next)
+            .map(|(i, item)| (i, f(item)))
+            .collect::<Vec<_>>()
+    };
+    let mut done = std::thread::scope(|scope| {
+        let others: Vec<_> = (1..workers).map(|_| scope.spawn(work)).collect();
+        let mut done = work();
+        for other in others {
+            match other.join() {
+                Ok(theirs) => done.extend(theirs),
+                // A panic inside a run is a bug in this crate; carry it to the
+                // caller's thread rather than swallowing it, so `catch_unwind`
+                // around RAW decoding and the FFI boundary still see it.
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        }
+        done
+    });
+    done.sort_unstable_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
+
 /// Run `f` over `data` cut into contiguous runs of whole units (`unit`
 /// elements each — the channel count for pixels, the row stride for rows)
 /// by `threads` scoped threads. `f` receives the index of the run's first
@@ -386,7 +422,7 @@ where
 
 /// As [`for_each_run`], with each run at least `min_units` units long.
 ///
-/// Scoped: `threads` threads are spawned for the call. Pool: the runs are
+/// Scoped: `threads` threads take them one by one. Pool: the runs are
 /// submitted to the caller's pool and this thread helps drain them, out
 /// before the call returns — so no run's borrow outlives the call.
 pub(crate) fn for_each_run_min<T, F>(
@@ -420,30 +456,17 @@ where
 {
     let unit = unit.max(1);
     let units = data.len() / unit;
-    let n = runs_min(units, threads.workers(), min_units);
-    if n <= 1 {
+    let workers = runs_min(units, threads.workers(), min_units);
+    if workers <= 1 {
         return vec![f(0, data)];
     }
-    let per = units.div_ceil(n);
+    let per = units.div_ceil(runs_min(units, workers * RUNS_PER_THREAD, min_units));
     match threads {
-        Threads::Scoped(_) => std::thread::scope(|scope| {
-            let f = &f;
-            let handles: Vec<_> = data
-                .chunks_mut(per * unit)
-                .enumerate()
-                .map(|(i, run)| scope.spawn(move || f(i * per, run)))
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| match h.join() {
-                    Ok(r) => r,
-                    // A panic inside a run is a bug in this crate; carry it to the
-                    // caller's thread rather than swallowing it, so `catch_unwind`
-                    // around RAW decoding and the FFI boundary still see it.
-                    Err(payload) => std::panic::resume_unwind(payload),
-                })
-                .collect()
-        }),
+        Threads::Scoped(_) => drained(
+            workers,
+            data.chunks_mut(per * unit).enumerate(),
+            |(i, run)| f(i * per, run),
+        ),
         Threads::Pool(pool) => {
             // SAFETY: the jobs borrow `f` and one disjoint chunk of `data`
             // each (from `chunks_mut`). The erased `'static` lifetimes last
@@ -494,33 +517,20 @@ where
     R: Send + 'static,
     F: Fn(usize, usize) -> R + Sync,
 {
-    let n = runs_min(units, threads.workers(), min_units);
-    if n <= 1 {
+    let workers = runs_min(units, threads.workers(), min_units);
+    if workers <= 1 {
         return vec![f(0, units)];
     }
-    let per = units.div_ceil(n);
-    // `per` may divide more coarsely than `n` asks (10 units in 8 runs of
-    // at least 1 is 5 runs of 2): spawn only the runs that hold work, so
+    let per = units.div_ceil(runs_min(units, workers * RUNS_PER_THREAD, min_units));
+    // `per` may divide more coarsely than asked (10 units in 8 runs of
+    // at least 1 is 5 runs of 2): only the runs that hold work, so
     // every run is non-empty. A caller may still slice at `count == 0`
     // only in the single-run path above (empty `units`).
     let n = units.div_ceil(per);
     match threads {
-        Threads::Scoped(_) => std::thread::scope(|scope| {
-            let f = &f;
-            let handles: Vec<_> = (0..n)
-                .map(|i| {
-                    let first = i * per;
-                    let count = per.min(units - first);
-                    scope.spawn(move || f(first, count))
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| match h.join() {
-                    Ok(r) => r,
-                    Err(payload) => std::panic::resume_unwind(payload),
-                })
-                .collect()
+        Threads::Scoped(_) => drained(workers, 0..n, |i| {
+            let first = i * per;
+            f(first, per.min(units - first))
         }),
         Threads::Pool(pool) => {
             // SAFETY: the jobs borrow `f` for the call. The erased

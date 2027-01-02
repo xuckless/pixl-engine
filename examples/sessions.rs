@@ -335,7 +335,10 @@ fn measure(spec: Spec, mode: Mode, open_ms: f64, ready: Ready) -> Res<Timing> {
             let inside: u64 = nodes.iter().map(|n| n.micros).sum();
             outside.push(ms - inside as f64 / 1e3);
         }
-        peak = peak.max(memory_stats::memory_stats().map(|m| m.physical_mem));
+        // Asking takes the system milliseconds, which frames made ahead would use.
+        if i % 16 == 0 {
+            peak = peak.max(memory_stats::memory_stats().map(|m| m.physical_mem));
+        }
         for n in nodes.iter().filter(|n| !n.cache_hit) {
             *micros.entry(n.kind).or_default() += n.micros;
             if mode != Mode::Cpu && n.device == NodeDevice::Cpu {
