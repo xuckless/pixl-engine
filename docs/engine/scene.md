@@ -257,8 +257,11 @@ reflections' tree on the host (its words are written relative to the view's
 origin every frame). Without traced reflections the materials' buffer
 (records, every texture's texels, the environments') is kept on the device the
 same way, so a moving camera writes no texel again; with them the tree follows
-it in the one buffer, which is then made each frame. Any change upstream of
-the scene, a light's too, makes them all anew.
+it in the one buffer, which is then made each frame. The CPU (`SceneRender`
+and `SceneDeep`) keeps its shadow maps and the same tree under the same key;
+the maps' also takes their `size`, and `bias` and `softness` are read as they
+are asked. Any change upstream of the scene, a light's too, makes them all
+anew.
 
 **Pictures made on the device stay there.** A picture that reaches a
 `SceneRender` or `SceneDepth` placed on the GPU only through `SceneImagePlane`,

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::super::place::PlaneMap;
-use super::raster::{self, Output, SamplePattern};
+use super::raster::{self, Output, SamplePattern, Stands};
 use super::reflections::Reflections;
 use super::shadow::Shadows;
 use super::{camera_at, scene_on};
@@ -193,13 +193,20 @@ impl Op for SceneRender {
         let gain = self.exposure_stops.exp2() as f32;
         if let Some((p, map)) = self.placed(scene, &camera)? {
             let placed = map.place(&p.image, out, p.resampler, &cx.threads)?;
-            let mut rgb = placed.rgb.cpu()?.to_vec();
+            // The placed picture is its own here, or the scene's at the
+            // identity, which is copied.
+            let placed = Arc::unwrap_or_clone(placed);
+            let own = |samples: Pixels| match samples {
+                Pixels::Cpu(v) => Ok(v),
+                on @ Pixels::Gpu(_) => on.cpu().map(<[f32]>::to_vec),
+            };
+            let mut rgb = own(placed.rgb)?;
             if gain != 1.0 {
                 rgb.iter_mut().for_each(|v| *v *= gain);
             }
-            let alpha = match &placed.alpha {
+            let alpha = match placed.alpha {
                 Some(a) => {
-                    let mut a = a.cpu()?.to_vec();
+                    let mut a = own(a)?;
                     if p.opacity != 1.0 {
                         a.iter_mut().for_each(|v| *v *= p.opacity);
                     }
@@ -223,6 +230,7 @@ impl Op for SceneRender {
             self.shadows,
             self.reflections,
             Output::Colour,
+            Stands::of(cx.cache.zip(cx.under), &cx.plan),
             &cx.threads,
             cx.cancel,
             cx.limits,

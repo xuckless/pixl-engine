@@ -43,14 +43,16 @@ use super::shade::{
 };
 use super::shadow::{self, Shadow, ShadowView, Shadows};
 use crate::error::PixlError;
+use crate::graph::cache::{NodeKey, RenderCache};
 use crate::graph::nodes::deep::{DeepFragment, DeepSamples};
 use crate::graph::value::{
     AlphaMode, CameraValue, CoordinateSet, Faces, MeshGeometry, SceneContent, SceneMaterial,
     SceneTexture, SceneValue, Shading, TextureCoordinates, TextureSampler, TextureWrap,
 };
-use crate::graph::{ImageValue, Pixels, Rect};
+use crate::graph::{ImageValue, Pixels, PlanCx, Rect, RenderSpan};
 use crate::limits::{Cap, Limits};
 use crate::par;
+use crate::time::Rational;
 use crate::warp::{PointSampler, Sample};
 
 /// Where a pixel's coverage samples sit.
@@ -138,7 +140,7 @@ pub(crate) enum Output {
 /// A material as the rasteriser reads it, its textures as `T` has them: the
 /// CPU's texels, or the device's [`Picture`]s.
 #[derive(Clone)]
-struct Mat<'a, T = Arc<Texels>> {
+struct Mat<'a, T = Arc<Texels<'a>>> {
     base: [f32; 3],
     alpha: f32,
     textures: Vec<(T, TextureSampler)>,
@@ -340,24 +342,33 @@ fn plane_quad(rect: Rect) -> MeshGeometry {
 /// mesh as `(world, geometry, material, node, box)`, the box its positions'.
 type Draw = ([f64; 16], Arc<MeshGeometry>, usize, usize, [V3; 2]);
 
-/// The box round `g`'s positions, `[low, high]`, on `threads`.
-fn extent(g: &MeshGeometry, threads: &par::Threads) -> [V3; 2] {
-    let empty = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-    let grow = |[low, high]: [V3; 2], [a, b]: [V3; 2]| {
-        [
-            [0, 1, 2].map(|c| low[c].min(a[c])),
-            [0, 1, 2].map(|c| high[c].max(b[c])),
-        ]
-    };
-    let count = g.positions.len();
+/// A box round no point.
+const NOWHERE: [V3; 2] = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+
+/// The box round two boxes.
+fn grow([low, high]: [V3; 2], [a, b]: [V3; 2]) -> [V3; 2] {
+    [
+        [0, 1, 2].map(|c| low[c].min(a[c])),
+        [0, 1, 2].map(|c| high[c].max(b[c])),
+    ]
+}
+
+/// The box round `positions`, each where `at` puts it, `[low, high]`, on
+/// `threads`.
+fn extent(
+    positions: &[[f32; 3]],
+    at: impl Fn(V3) -> V3 + Sync,
+    threads: &par::Threads,
+) -> [V3; 2] {
+    let count = positions.len();
     par::map_ranges_min(count, par::MIN_UNITS_PER_RUN, threads, |first, n| {
-        g.positions[first..first + n].iter().fold(empty, |held, p| {
-            let p = p.map(f64::from);
+        positions[first..first + n].iter().fold(NOWHERE, |held, p| {
+            let p = at(p.map(f64::from));
             grow(held, [p, p])
         })
     })
     .into_iter()
-    .fold(empty, grow)
+    .fold(NOWHERE, grow)
 }
 
 /// A picture a material reads, and whether as numbers: what the device's
@@ -371,9 +382,17 @@ fn picture_key((image, data): Picture) -> (usize, bool) {
 }
 
 /// The CPU's texels of a picture.
-fn texels(image: &Arc<ImageValue>, data: bool) -> Result<Arc<Texels>, PixlError> {
-    let read = if data { Texels::data } else { Texels::of };
-    read(image).map(Arc::new)
+fn texels<'a>(
+    image: &'a Arc<ImageValue>,
+    data: bool,
+    threads: &par::Threads,
+) -> Result<Arc<Texels<'a>>, PixlError> {
+    let read = if data {
+        Texels::data(image)
+    } else {
+        Texels::of(image, threads)
+    };
+    read.map(Arc::new)
 }
 
 /// What `read` made of each picture.
@@ -416,7 +435,7 @@ fn gather<'a, T: Clone>(
                         format!("node {i} names material {material} of {}", mats.len()),
                     ));
                 }
-                let held = extent(geometry, threads);
+                let held = extent(&geometry.positions, |p| p, threads);
                 // A node shadows do not fall on draws a material of its own.
                 let mat = if n.shadow.receives {
                     *material
@@ -455,7 +474,7 @@ fn gather<'a, T: Clone>(
                     receives: n.shadow.receives,
                 });
                 let quad = Arc::new(plane_quad(p.image.rect));
-                let held = extent(&quad, threads);
+                let held = extent(&quad.positions, |p| p, threads);
                 draws.push((n.world, quad, mats.len() - 1, i, held));
             }
             SceneContent::Light(_) | SceneContent::Environment { .. } => {}
@@ -1274,24 +1293,22 @@ pub(crate) fn render(
     shadows: Shadows,
     reflections: Reflections,
     output: Output,
+    stands: Option<Stands>,
     threads: &crate::par::Threads,
     cancel: crate::cancel::Cancel,
     limits: Option<&Limits>,
     field: &str,
 ) -> Result<(Vec<f32>, Vec<f32>), PixlError> {
-    let (mats, draws) = gather(scene, threads, texels)?;
-    // No camera is in the faces: every view and the reflections read one table.
-    let standing = Arc::new(faces(&draws, threads));
-    let lighting = lit(
+    let on = ready(
         scene,
-        (&mats, &draws, &standing),
         shadows,
+        reflections,
+        stands,
         threads,
         cancel,
         limits,
         field,
     )?;
-    let mirror = mirror(reflections, None, || standing.clone());
     let (offsets, lens) = match output {
         Output::Colour => (pattern.offsets(), camera.lens_points()),
         Output::Depth { .. } => (vec![[0.5, 0.5]], vec![[0.0, 0.0]]),
@@ -1304,18 +1321,18 @@ pub(crate) fn render(
     for l in &lens {
         cancel.check(field)?;
         let p = camera.projector(*l)?;
-        let tris = triangles(&draws, &mats, &p, rect, threads, false).0;
+        let tris = triangles(&on.draws, &on.mats, &p, rect, threads, false).0;
         let samples = match output {
             Output::Colour => offsets.len(),
             Output::Depth { .. } => 0,
         };
-        let bins = binned(&tris, &mats, rect, samples, threads, field)?;
+        let bins = binned(&tris, &on.mats, rect, samples, threads, field)?;
         let ctx = TileCx {
             tris: &tris,
-            faces: &standing,
-            mats: &mats,
-            lighting: &lighting,
-            mirror: mirror.as_ref(),
+            faces: &on.faces,
+            mats: &on.mats,
+            lighting: &on.lighting,
+            mirror: on.mirror.as_ref(),
             p: &p,
             offsets: &offsets,
             output,
@@ -1345,13 +1362,12 @@ pub(crate) fn render(
     Ok((rgb, alpha))
 }
 
-/// The ball round everything drawn.
-fn shadow_ball(draws: &[Draw]) -> (V3, f64) {
-    shadow::ball(draws.iter().flat_map(|(world, mesh, ..)| {
-        mesh.positions
-            .iter()
-            .map(|p| point(world, p.map(f64::from)))
-    }))
+/// The ball round everything drawn, each mesh's points walked on `threads`.
+fn shadow_ball(draws: &[Draw], threads: &par::Threads) -> (V3, f64) {
+    let drawn = draws
+        .iter()
+        .map(|(world, mesh, ..)| extent(&mesh.positions, |p| point(world, p), threads));
+    shadow::ball(drawn.fold(NOWHERE, grow))
 }
 
 /// The shadow maps of `lights`, held at once, are held to `limits` together,
@@ -1372,12 +1388,120 @@ fn hold_maps(
     Cap::new(limits, &name).check_together(u64::from(size), u64::from(size), maps)
 }
 
+/// The caller's cache and the key of the scene, the one input of a scene's
+/// render that is no parameter: what is kept under it holds no camera, so it
+/// stands while the meshes, their transforms, materials and lights do.
+#[derive(Clone, Copy)]
+pub(crate) struct Stands<'a> {
+    cache: &'a RenderCache,
+    scene: NodeKey,
+    scale: Rational,
+    span: RenderSpan,
+}
+
+impl<'a> Stands<'a> {
+    /// From a node's cache and first raster input's key, and its plan.
+    pub(crate) fn of(
+        kept: Option<(&'a RenderCache, NodeKey)>,
+        plan: &PlanCx,
+    ) -> Option<Stands<'a>> {
+        kept.map(|(cache, scene)| Stands {
+            cache,
+            scene,
+            scale: plan.scale,
+            span: plan.span,
+        })
+    }
+
+    /// Where `kind`, made from the scene and `payload` on `device` (0 the
+    /// host), is kept.
+    pub(crate) fn key(
+        &self,
+        kind: &str,
+        payload: &[u8],
+        device: u64,
+    ) -> (&'a RenderCache, NodeKey) {
+        let under = [(0, self.scene)];
+        let (scale, span) = (self.scale, self.span);
+        let key = NodeKey::of(
+            kind,
+            payload,
+            &[],
+            &under,
+            None,
+            scale,
+            span,
+            None,
+            device,
+            None,
+        );
+        (self.cache, key)
+    }
+}
+
+/// What the CPU draws a scene from through any camera.
+struct Ready<'a> {
+    mats: Vec<Mat<'a>>,
+    draws: Vec<Draw>,
+    faces: Arc<Vec<Face>>,
+    lighting: Lighting<'a>,
+    mirror: Option<Mirror>,
+}
+
+/// `scene` made ready to draw: its shadow maps and reflections' tree are the
+/// caller's cache's where it `stands` and holds them, and are kept there where
+/// it does not.
+#[expect(clippy::too_many_arguments)]
+fn ready<'a>(
+    scene: &'a SceneValue,
+    shadows: Shadows,
+    reflections: Reflections,
+    stands: Option<Stands>,
+    threads: &par::Threads,
+    cancel: crate::cancel::Cancel,
+    limits: Option<&Limits>,
+    field: &str,
+) -> Result<Ready<'a>, PixlError> {
+    let (mats, draws) = gather(scene, threads, |image, data| texels(image, data, threads))?;
+    // No camera is in the faces: every view and the reflections read one table.
+    let table = Arc::new(faces(&draws, threads));
+    let lighting = lit(
+        scene,
+        (&mats, &draws, &table),
+        shadows,
+        stands,
+        threads,
+        cancel,
+        limits,
+        field,
+    )?;
+    // The device keeps the same tree under the same key.
+    let key = stands.map(|s| s.key("Scene.tree", &[], 0));
+    let held = key.and_then(|(cache, key)| cache.state(&key)?.downcast::<Tree>().ok());
+    let mirror = mirror(reflections, held.clone(), || table.clone());
+    if let (None, Some(m), Some((cache, key))) = (held, &mirror, key) {
+        cache.put_state(key, m.tree.clone(), m.tree.bytes());
+    }
+    Ok(Ready {
+        mats,
+        draws,
+        faces: table,
+        lighting,
+        mirror,
+    })
+}
+
+/// The host's shadow maps, of each light that throws any.
+type HostMaps = Vec<Option<Arc<Vec<ShadowView>>>>;
+
 /// The scene's lights, each with the maps of its shadow when `shadows` asks
 /// for them.
+#[expect(clippy::too_many_arguments)]
 fn lit<'a>(
     scene: &'a SceneValue,
     (mats, draws, faces): (&[Mat], &[Draw], &[Face]),
     shadows: Shadows,
+    stands: Option<Stands>,
     threads: &crate::par::Threads,
     cancel: crate::cancel::Cancel,
     limits: Option<&Limits>,
@@ -1392,45 +1516,69 @@ fn lit<'a>(
     else {
         return Ok(lighting);
     };
-    let ball = shadow_ball(draws);
+    let ball = shadow_ball(draws, threads);
     hold_maps(&lighting.lights, ball, size, limits, field)?;
-    let mut casters = mats.to_vec();
-    let thrown = casting(scene, &mut casters, draws);
-    let nothing = Lighting {
-        lights: Vec::new(),
-        shadows: Vec::new(),
-        around: Vec::new(),
-    };
-    let rect = Rect::new(0, 0, size, size);
-    for (light, shadow) in lighting.lights.iter().zip(&mut lighting.shadows) {
-        let Some(throw) = light.throw() else {
-            continue;
-        };
-        let mut views = Vec::new();
-        for camera in shadow::cameras(&throw, ball, size) {
-            cancel.check(field)?;
-            let projector = camera.projector([0.0, 0.0])?;
-            let tris = triangles(&thrown, &casters, &projector, rect, threads, false).0;
-            let bins = binned(&tris, &casters, rect, 0, threads, field)?;
-            let ctx = TileCx {
-                tris: &tris,
-                faces,
-                mats: &casters,
-                lighting: &nothing,
-                mirror: None,
-                p: &projector,
-                offsets: &[[0.5, 0.5]],
-                output: Output::Depth {
-                    empty: f32::INFINITY,
-                },
+    // A map holds no camera, bias or softness.
+    let key = stands.map(|s| s.key("Scene.maps", &size.to_le_bytes(), 0));
+    let held = key.and_then(|(cache, key)| cache.state(&key)?.downcast::<HostMaps>().ok());
+    let maps = match held {
+        Some(maps) => maps,
+        None => {
+            let mut casters = mats.to_vec();
+            let thrown = casting(scene, &mut casters, draws);
+            let nothing = Lighting {
+                lights: Vec::new(),
+                shadows: Vec::new(),
+                around: Vec::new(),
             };
-            let mut depth = vec![0f32; rect.pixels()];
-            for (r, seen, _) in ctx.tiles(rect, &bins, threads).into_iter().flatten() {
-                crate::graph::value::copy_overlap(&seen, r, &mut depth, rect, 1);
+            let rect = Rect::new(0, 0, size, size);
+            let mut maps = HostMaps::with_capacity(lighting.lights.len());
+            for light in &lighting.lights {
+                let Some(throw) = light.throw() else {
+                    maps.push(None);
+                    continue;
+                };
+                let mut views = Vec::new();
+                for camera in shadow::cameras(&throw, ball, size) {
+                    cancel.check(field)?;
+                    let projector = camera.projector([0.0, 0.0])?;
+                    let tris = triangles(&thrown, &casters, &projector, rect, threads, false).0;
+                    let bins = binned(&tris, &casters, rect, 0, threads, field)?;
+                    let ctx = TileCx {
+                        tris: &tris,
+                        faces,
+                        mats: &casters,
+                        lighting: &nothing,
+                        mirror: None,
+                        p: &projector,
+                        offsets: &[[0.5, 0.5]],
+                        output: Output::Depth {
+                            empty: f32::INFINITY,
+                        },
+                    };
+                    let mut depth = vec![0f32; rect.pixels()];
+                    for (r, seen, _) in ctx.tiles(rect, &bins, threads).into_iter().flatten() {
+                        crate::graph::value::copy_overlap(&seen, r, &mut depth, rect, 1);
+                    }
+                    views.push(ShadowView { projector, depth });
+                }
+                maps.push(Some(Arc::new(views)));
             }
-            views.push(ShadowView { projector, depth });
+            let maps = Arc::new(maps);
+            if let Some((cache, key)) = key {
+                let bytes: usize = maps
+                    .iter()
+                    .flatten()
+                    .flat_map(|views| views.iter())
+                    .map(|v| std::mem::size_of_val(v) + std::mem::size_of_val(&v.depth[..]))
+                    .sum();
+                cache.put_state(key, maps.clone(), bytes);
+            }
+            maps
         }
-        *shadow = Some(Shadow {
+    };
+    for (shadow, views) in lighting.shadows.iter_mut().zip(maps.iter()) {
+        *shadow = views.clone().map(|views| Shadow {
             views,
             size,
             bias,
@@ -1466,34 +1614,33 @@ pub(crate) fn deep(
     pattern: SamplePattern,
     shadows: Shadows,
     reflections: Reflections,
+    stands: Option<Stands>,
     threads: &crate::par::Threads,
     cancel: crate::cancel::Cancel,
     limits: Option<&Limits>,
     field: &str,
 ) -> Result<DeepSamples, PixlError> {
-    let (mats, draws) = gather(scene, threads, texels)?;
-    let standing = Arc::new(faces(&draws, threads));
-    let lighting = lit(
+    let on = ready(
         scene,
-        (&mats, &draws, &standing),
         shadows,
+        reflections,
+        stands,
         threads,
         cancel,
         limits,
         field,
     )?;
-    let mirror = mirror(reflections, None, || standing.clone());
     let offsets = pattern.offsets();
     DeepSamples::holds(rect, offsets.len(), field)?;
     let p = camera.projector([0.0, 0.0])?;
-    let tris = triangles(&draws, &mats, &p, rect, threads, false).0;
-    let bins = binned(&tris, &mats, rect, offsets.len(), threads, field)?;
+    let tris = triangles(&on.draws, &on.mats, &p, rect, threads, false).0;
+    let bins = binned(&tris, &on.mats, rect, offsets.len(), threads, field)?;
     let ctx = TileCx {
         tris: &tris,
-        faces: &standing,
-        mats: &mats,
-        lighting: &lighting,
-        mirror: mirror.as_ref(),
+        faces: &on.faces,
+        mats: &on.mats,
+        lighting: &on.lighting,
+        mirror: on.mirror.as_ref(),
         p: &p,
         offsets: &offsets,
         output: Output::Colour,
@@ -1777,7 +1924,7 @@ pub(crate) fn device(
     let thrown: Vec<Vec<Projector>> = match shadows {
         Shadows::None => Vec::new(),
         Shadows::Maps { size, .. } => {
-            let ball = shadow_ball(&draws);
+            let ball = shadow_ball(&draws, threads);
             hold_maps(lights, ball, size, limits, field)?;
             lights
                 .iter()
@@ -3109,7 +3256,7 @@ pub(crate) mod tests {
             assert!(end > 0, "{name}");
             // Records, then the clipped ones' own surfaces, up to the lists.
             let three = Threads::Scoped(3);
-            let mats = gather(&scene, &three, texels).unwrap();
+            let mats = gather(&scene, &three, |i, d| texels(i, d, &three)).unwrap();
             let view = camera(0.0, far);
             let p = view.projector([0.0, 0.0]).unwrap();
             let (tris, carded) = triangles(&mats.1, &mats.0, &p, view.frame, &three, true);
@@ -3194,6 +3341,7 @@ pub(crate) mod tests {
                     Shadows::None,
                     Reflections::None,
                     Output::Colour,
+                    None,
                     &Threads::Scoped(n),
                     crate::cancel::Cancel::NONE,
                     None,
@@ -3268,7 +3416,7 @@ pub(crate) mod tests {
             },
         };
         let three = Threads::Scoped(3);
-        let (mats, draws) = gather(&scene, &three, texels).unwrap();
+        let (mats, draws) = gather(&scene, &three, |i, d| texels(i, d, &three)).unwrap();
         for (name, view) in [("perspective", camera(0.0, 9.0)), ("flat", flat)] {
             let p = view.projector([0.0, 0.0]).unwrap();
             let kept = triangles(&draws, &mats, &p, view.frame, &three, false).0;
@@ -3291,6 +3439,7 @@ pub(crate) mod tests {
                             Shadows::None,
                             Reflections::None,
                             Output::Colour,
+                            None,
                             &Threads::Scoped(n),
                             crate::cancel::Cancel::NONE,
                             None,
@@ -3548,7 +3697,7 @@ pub(crate) mod tests {
             let mut on = on_device(&scene, &camera, rect, 3, false);
             let view = on.views.remove(0);
             let three = Threads::Scoped(3);
-            let (mats, draws) = gather(&scene, &three, texels).unwrap();
+            let (mats, draws) = gather(&scene, &three, |i, d| texels(i, d, &three)).unwrap();
             let p = camera.projector([0.0, 0.0]).unwrap();
             let tris = triangles(&draws, &mats, &p, rect, &three, true).0;
             let bins = binned(&tris, &mats, rect, 0, &three, "n").unwrap();
@@ -3678,7 +3827,7 @@ pub(crate) mod tests {
             nodes: Vec::new(),
         };
         let two = Threads::Scoped(2);
-        let (mats, _) = gather(&scene, &two, texels).unwrap();
+        let (mats, _) = gather(&scene, &two, |i, d| texels(i, d, &two)).unwrap();
         for k in 0..2 {
             assert!(Arc::ptr_eq(&mats[0].textures[k].0, &mats[1].textures[k].0));
         }
