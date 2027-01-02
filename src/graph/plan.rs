@@ -4671,6 +4671,10 @@ mod tests {
                 let mut run = Run::new(&req, kept.trail()).expect("a sound graph");
                 let stands = run.extents(&targets).expect("planned").kept.is_some();
                 held += usize::from(stands);
+                // Planning files the parameters it evaluates: in both caches.
+                let req = request(&f, &anew);
+                let mut run = Run::new(&req, None).expect("a sound graph");
+                run.extents(&targets).expect("planned");
                 anew.forget();
                 let [a, b] = [&kept, &anew].map(|c| drawn(&f, c).expect("renders"));
                 assert_eq!(told(a), told(b), "{name}");
