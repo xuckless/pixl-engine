@@ -33,6 +33,8 @@ use super::kind::Written;
 use super::nodes::composite;
 use super::nodes::document::path_ink;
 use super::nodes::pipeline::{reframed, samples_on};
+use super::nodes::place;
+use super::nodes::still::Coded;
 use super::nodes::transform3::inv3;
 use super::render::{FastPath, NodeDevice, NodeReport, RegionReport, RenderRequest};
 use super::{
@@ -2618,6 +2620,35 @@ impl<'r> Run<'r> {
                 },
             );
         }
+        // A `Still` that one `Place` alone reads, both on the CPU, is not made:
+        // the place converts its codes a row at a time (`Place::read_rows`).
+        // Nor is it kept then: the codes are the caller's already, and the
+        // picture is 16 bytes a pixel. One the cache holds, one pinned, an
+        // output and one brought to a proxy's scale are pictures as ever.
+        let mut coded: Vec<Option<Coded>> = std::iter::repeat_with(|| None).take(len).collect();
+        for r in 0..len {
+            let NodeKind::Place(p) = self.kind(&seen[r].i) else {
+                continue;
+            };
+            let runs = on_cpu(r) && !unmade[r] && uses[r] > 0;
+            let Some(n) = port_of(r, place::IMAGE).filter(|_| runs) else {
+                continue;
+            };
+            let NodeKind::Still(still) = self.kind(&seen[n].i) else {
+                continue;
+            };
+            let alone = on_cpu(n) && uses[n] == 1 && reader[n] == Some(r) && brought[n].is_none();
+            let cx = plan_cx(order[r].at.1, &known[r], ext[r], req);
+            let window = part[n].or(rect[n]);
+            let Some(window) = window.filter(|w| alone && !w.is_empty()) else {
+                continue;
+            };
+            if p.by_rows(&cx).is_some() {
+                let field = node_field(order[n].at.0);
+                coded[n] = still.coded(res, window, field, req.threads.workers(), cache)?;
+                unmade[n] = coded[n].is_some();
+            }
+        }
         // Of each node, the opaque colour it is where it is not made: a
         // `Solid` that one node alone reads, as what it lays on, whose run then
         // starts from the colour.
@@ -3387,7 +3418,10 @@ impl<'r> Run<'r> {
                         (NodeDevice::Cpu, _) if unmade[n] || joined[n] => {
                             // Not run: its reader lays it. A link of a chain
                             // hands on what lies under it, as it lies.
-                            detail = Some("drawn with its reader".into());
+                            detail = Some(match coded[n] {
+                                Some(_) => "read by its reader, a row at a time".into(),
+                                None => "drawn with its reader".into(),
+                            });
                             if ramped[n]
                                 && let NodeKind::RampFill(r) = self.kind(i)
                             {
@@ -3506,9 +3540,18 @@ impl<'r> Run<'r> {
                                     ));
                                 }
                                 None => {
-                                    let v =
-                                        i.op.eval(&mut ecx, &items)
-                                            .map_err(|e| under(e, &field))?;
+                                    let rows = if let NodeKind::Place(p) = self.kind(i) {
+                                        port_of(n, place::IMAGE)
+                                            .and_then(|m| coded[m].as_ref())
+                                            .map(|src| (src, p))
+                                    } else {
+                                        None
+                                    };
+                                    let v = match rows {
+                                        Some((src, p)) => p.read_rows(&ecx, src),
+                                        None => i.op.eval(&mut ecx, &items),
+                                    }
+                                    .map_err(|e| under(e, &field))?;
                                     detail = ecx.detail.take().map(Cow::Owned);
                                     if let Some(k) = full_keys[n] {
                                         sane(&self.checks, &field, &v, brought[n], threads)?;

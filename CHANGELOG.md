@@ -19,6 +19,11 @@
 * **Fewer canvases copied on the CPU.** A picture cut or padded for a layer to
   be laid on is no longer copied a second time, and a `Composite` by itself
   writes its alpha where it lies. The same bits.
+* **A placed photograph is quicker on the CPU.** An 8-bit grey or RGB `Still`
+  that one `Place` alone reads, scaled, flipped, shifted or turned by quarters,
+  is not made into a float picture: its codes are converted a row at a time as
+  they are summed. No placed picture is copied into a border any more. The same
+  bits.
 * **A placed picture is quicker on the CPU.** A `Place` that only scales,
   flips, shifts or turns by quarters makes its resampling weights once a column
   and a row, and sums each source row once. The same bits.

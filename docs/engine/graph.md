@@ -233,6 +233,26 @@ picture, which no node made, is looked at first, on what is taken of it). A bad
 sample names the first node of the chain that wrote one, or the path or ramp
 whose own sample is bad.
 
+**A picture read by rows.** A `Still` of 8-bit grey or RGB (SDR) whose way in is
+a table a channel and a matrix (not Little CMS, not a log curve), read by one
+`Place` alone, both on the CPU, is not made, where that place keeps its axes
+(scales, flips, shifts, quarter turns) under `Bilinear`, `CatmullRom` or
+`Lanczos3`. The place converts the codes into one small row buffer a thread as
+it sums them (`Place::read_rows`, `warp::warp_axes`), looking at each row's
+samples there: a bad one is refused by the `Still`'s uid. Its report says `read
+by its reader, a row at a time`. It is not kept in the cache, whatever room
+there is: the codes are the caller's already and the picture is 16 bytes a
+pixel, so every render that draws the place anew converts the rows it reads. A
+picture the cache already holds is read as it is. Made as ever: an output, a
+pinned node, a picture two nodes read, one brought to a proxy's scale, and any
+under a turned map, a camera's or `Nearest`. Sample for sample what the two
+nodes make one at a time, at any thread count.
+
+`warp_axes` takes every picture this way, made or not: a row at a time inside
+its one-pixel clear border, premultiplied, with no bordered copy. An opaque
+picture's rows are a copy of its colour and its alpha sums are made once a
+column. Eight columns are summed side by side where they have as many taps.
+
 ## Cache (`cache.rs`)
 
 `RenderCache::new(budget_bytes)` (caller-owned `Arc`, LRU, a value bigger
