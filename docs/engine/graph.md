@@ -1427,6 +1427,12 @@ counters come back with whatever is read next, never on their own.
   there; the old one goes once no recorded work names it. Its bytes are
   charged to the cache, which may drop it. Without a cache, and for words past
   the largest shelf, a run uploads its own table.
+- *Coverage is not kept.* Each frame works a path's coverage out from its
+  words, text's letters included. A `roi` that scrolls leaves the geometry where
+  it is, so its words are found again. A copy of coverage for geometry that
+  moved, by whole pixels too, would not be the same bits: the kernel works in
+  f32 canvas coordinates, where the rounding of a segment's crossing follows the
+  coordinate's size.
 - *Only what is needed.* Cache keys are looked up before the plan runs and
   the need is walked back from the outputs: a node nothing needs is neither
   run nor reported. A picture made in the middle of a pass is not cached;
